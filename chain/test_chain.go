@@ -544,6 +544,7 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 		NoBaseFee:        true,
 		ConfigExtensions: t.vmConfigExtensions,
 	})
+	defer evm.Release()
 
 	// Set our block context and chain config in order for cheatcodes to override what EVM interpreter sees.
 	t.pendingBlockContext = &evm.Context
@@ -553,12 +554,13 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 	tx := utils.MessageToTransaction(msg)
 
 	// Need to explicitly call OnTxStart hook
+	extendedTracerRouter.CaptureTxStartState(state)
 	if evm.Config.Tracer != nil && evm.Config.Tracer.OnTxStart != nil {
 		evm.Config.Tracer.OnTxStart(evm.GetVMContext(), tx, msg.From)
 	}
 	// Fund the gas pool, so it can execute endlessly (no block gas limit).
 
-	gasPool := new(core.GasPool).AddGas(MAX_UINT_64.Uint64())
+	gasPool := core.NewGasPool(MAX_UINT_64.Uint64())
 
 	// Perform our state transition to obtain the result.
 	msgResult, err := core.ApplyMessage(evm, msg, gasPool)
@@ -715,7 +717,7 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 	}
 
 	// Create a gas pool indicating how much gas can be spent executing the transaction.
-	gasPool := new(core.GasPool).AddGas(t.pendingBlock.Header.GasLimit - t.pendingBlock.Header.GasUsed)
+	gasPool := core.NewGasPool(t.pendingBlock.Header.GasLimit - t.pendingBlock.Header.GasUsed)
 
 	// Create a tx from our msg, for hashing/receipt purposes
 	tx := utils.MessageToTransaction(message)
@@ -744,10 +746,11 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 	vmConfig.Tracer = extendedTracerRouter.NativeTracer().Hooks
 
 	// Set tx context
-	t.state.SetTxContext(tx.Hash(), len(t.pendingBlock.Messages))
+	t.state.SetTxContext(tx.Hash(), len(t.pendingBlock.Messages), uint32(len(t.pendingBlock.Messages)+1))
 
 	// Create our EVM instance.
 	evm := vm.NewEVM(blockContext, t.state, t.chainConfig, vmConfig)
+	defer evm.Release()
 
 	// Set our block context and chain config in order for cheatcodes to override what EVM interpreter sees.
 	t.pendingBlockContext = &evm.Context
@@ -755,6 +758,7 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 
 	// Apply our transaction
 	var usedGas uint64
+	extendedTracerRouter.CaptureTxStartState(t.state)
 	receipt, executionResult, err := vendored.EVMApplyTransaction(message, t.chainConfig, t.testChainConfig, &t.pendingBlock.Header.Coinbase, gasPool, t.state, t.pendingBlock.Header.Number, t.pendingBlock.Hash, tx, &usedGas, evm)
 	if err != nil {
 		return fmt.Errorf("test chain state write error when adding tx to pending block: %v", err)
@@ -807,7 +811,8 @@ func (t *TestChain) PendingBlockCommit() error {
 	}
 
 	// Perform a state commit to obtain the root hash for our block.
-	root, err := t.state.Commit(t.pendingBlock.Header.Number.Uint64(), true, true)
+	rules := t.chainConfig.Rules(t.pendingBlock.Header.Number, true, t.pendingBlock.Header.Time)
+	root, err := t.state.Commit(rules, t.pendingBlock.Header.Number.Uint64())
 	t.pendingBlock.Header.Root = root
 
 	if err != nil {

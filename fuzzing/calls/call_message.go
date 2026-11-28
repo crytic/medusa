@@ -10,6 +10,7 @@ import (
 	coreTypes "github.com/crytic/medusa-geth/core/types"
 	"github.com/crytic/medusa/chain"
 	"github.com/crytic/medusa/logging"
+	"github.com/holiman/uint256"
 )
 
 // The following directives will be picked up by the `go generate` command to generate JSON marshaling code from
@@ -205,18 +206,23 @@ func (m *CallMessage) Clone() (*CallMessage, error) {
 }
 
 func (m *CallMessage) ToCoreMessage() *core.Message {
-	return &core.Message{
-		To:               m.To,
-		From:             m.From,
-		Nonce:            m.Nonce,
-		Value:            new(big.Int).Set(m.Value),
-		GasLimit:         m.GasLimit,
-		GasPrice:         new(big.Int).Set(m.GasPrice),
-		GasFeeCap:        new(big.Int).Set(m.GasFeeCap),
-		GasTipCap:        new(big.Int).Set(m.GasTipCap),
-		Data:             slices.Clone(m.Data),
-		AccessList:       m.AccessList,
-		SkipNonceChecks:  m.SkipNonceChecks,
-		SkipFromEOACheck: m.SkipFromEOACheck,
+	msg := &core.Message{
+		To:         m.To,
+		From:       m.From,
+		Nonce:      m.Nonce,
+		Value:      uint256.MustFromBig(m.Value),
+		GasLimit:   m.GasLimit,
+		GasPrice:   uint256.MustFromBig(m.GasPrice),
+		GasFeeCap:  uint256.MustFromBig(m.GasFeeCap),
+		GasTipCap:  uint256.MustFromBig(m.GasTipCap),
+		Data:       slices.Clone(m.Data),
+		AccessList: m.AccessList,
 	}
+	if m.SkipNonceChecks {
+		msg.SkipNonceCheck()
+	}
+	if m.SkipFromEOACheck {
+		msg.SkipEOACheck()
+	}
+	return msg
 }

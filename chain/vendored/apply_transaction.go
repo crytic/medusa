@@ -57,9 +57,9 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 	// Update the state with pending changes.
 	var root []byte
 	if config.IsByzantium(blockNumber) {
-		statedb.Finalise(true)
+		statedb.Finalise(evm.GetRules())
 	} else {
-		root = statedb.IntermediateRoot(config.IsEIP158(blockNumber)).Bytes()
+		root = statedb.IntermediateRoot(evm.GetRules()).Bytes()
 	}
 	*usedGas += result.UsedGas
 
@@ -94,7 +94,7 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 	}
 
 	// Set the receipt logs and create the bloom filter.
-	receipt.Logs = statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash)
+	receipt.Logs = statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash, evm.Context.Time)
 	receipt.Bloom = gethtypes.CreateBloom(receipt)
 	receipt.BlockHash = blockHash
 	receipt.BlockNumber = blockNumber
