@@ -96,6 +96,23 @@ After you have created a `ProjectConfig`, you can create a new `Fuzzer` with it,
 
 > **Note**: `Fuzzer.Start()` is a blocking operation. If you wish to stop, you must define a TestLimit or Timeout in your config. Otherwise start it on another goroutine and call `Fuzzer.Stop()` to stop it.
 
+### Reading campaign metrics
+
+Call `fuzzer.Metrics()` to sample progress while a campaign runs or to read the final counters after `Start()` returns.
+Each snapshot retains its values, and its numeric accessors return independent `*big.Int` values.
+
+```go
+snapshot := fuzzer.Metrics()
+fmt.Printf("calls: %s, sequences: %s, gas: %s, worker setups: %s\n",
+    snapshot.CallsTested(), snapshot.SequencesTested(),
+    snapshot.GasUsed(), snapshot.WorkerStartupCount())
+if markers, available := snapshot.CoverageMarkersHit(); available {
+    fmt.Printf("coverage markers: %d\n", markers)
+}
+```
+
+Worker setups include successful setups after resets. Coverage counts unique markers in the corpus's coverage maps, including branches, contract entry, returns, and reverts. Coverage becomes available when the corpus has initialized with coverage enabled, even if it has recorded zero markers. Before the first campaign, the counters are zero and coverage is unavailable. Each new campaign resets its counters and coverage availability during setup. During a campaign, individual worker totals and coverage may be sampled at different instants.
+
 ## Events/Hooks
 
 ### Events
