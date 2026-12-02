@@ -15,24 +15,31 @@ Execution tracers still receive the actual call state for log capture.
 
 ## Coordinated activation
 
-The `go.mod` requirement still names the previously published geth revision.
-**This branch does not build against that old revision.** Compatibility testing
-uses a temporary module replacement pointing at the generated candidate. No local
-replacement belongs in the published `go.mod`.
+Medusa pins the generated candidate module
+`v0.0.0-20261202165241-9d2877b086e5` from the isolated
+`dev/geth-v1.17.10-module` branch in `crytic/medusa-geth`. It is an exact module-path
+normalization of source commit `3be3ad91c30db6a29bed8e3b3d7ab6c3e95948f1`.
+Ordinary CI downloads that immutable module through the Go proxy; it needs no
+local replacement. The previous pin was
+`v0.0.0-20260420202548-b162a9edb4bb`.
 
-1. Publish this companion branch so its exact commit is available to CI, without
-   merging it into Medusa's default branch.
-2. Set the `medusa-geth` automation's `medusa_sha` to that companion commit. Its
-   compatibility job checks out this source and replaces the geth dependency with
-   the exact candidate under review.
-3. After the upstream merge and compatibility checks pass, publish the generated
-   `github.com/crytic/medusa-geth` module on `eth-latest`.
-4. Update this branch with `go get github.com/crytic/medusa-geth@<published-sha>`.
-   Keep the security minimum requirements documented at the end of `go.mod`.
-5. Run `nix build`, update `flake.nix`'s `vendorHash` from the reported value, and
-   rerun the build. Nix validation is pending until this dependency update.
-6. Require the ordinary Medusa Linux, macOS, and Windows checks before merging
-   the companion branch.
+For coordinated upgrades that need Medusa API changes:
+
+1. Publish the source and companion branches without merging either one.
+2. Generate an isolated candidate module commit from the reviewed source and
+   pin that published commit in the companion. Preserve the security minimum
+   requirements documented at the end of `go.mod` after tidying dependencies.
+3. Refresh `flake.nix`'s `vendorHash` and require the ordinary Medusa Linux,
+   macOS, Windows and Nix checks against the real dependency pin.
+4. Set the `medusa-geth` automation's `medusa_sha` to the published companion
+   commit. Its compatibility jobs also test the source under review using a
+   temporary candidate replacement, including future source changes.
+5. After review and successful source checks, merge the source integration and
+   let the trusted publisher advance `eth-latest`. Update the companion pin to
+   that stable publication and rerun Medusa CI before merging the companion.
+
+A preview module makes both PRs independently testable before stable publication;
+it does not advance `eth-latest` or substitute for its publication gates.
 
 ## Local compatibility check
 
@@ -119,10 +126,10 @@ Relevant specifications and implementation references:
   [gas pool](https://github.com/ethereum/go-ethereum/blob/v1.17.10/core/gaspool.go), and
   [transaction settlement](https://github.com/ethereum/go-ethereum/blob/v1.17.10/core/state_transition.go).
 
-Run the small group with the temporary candidate module described above:
+Run the small group against the published dependency pin:
 
 ```sh
-go test -modfile="$validation_dir/candidate.mod" -count=1 -run '^TestGeth' ./chain
+GOWORK=off go test -mod=readonly -count=1 -run '^TestGeth' ./chain
 ```
 
 Local verification on 2026-12-02 passed the complete Medusa suite, the final chain
@@ -146,5 +153,5 @@ repairing zero-slot persistence across block commits is separate work.
 Bounded worker race diagnostics also fail on that unchanged baseline, in shared
 corpus selection, call-sequence handling, worker shutdown and test status. Keep
 those failures visible as diagnostics rather than claiming the entire race suite
-passes. The public dependency pin, Nix vendor hash and hosted platform checks
-remain prerequisites to merging this companion.
+passes. Hosted platform and Nix checks against the published dependency pin
+remain required before merging this companion.
