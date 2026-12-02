@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"math/big"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/crytic/medusa-geth/common"
@@ -69,19 +71,19 @@ func (b gethRegressionBackend) GetStorageAt(address common.Address, slot common.
 	return common.Hash{}, nil
 }
 
-func TestGethPragueCalldataFloor(t *testing.T) {
-	address := common.HexToAddress("0x1000")
+func TestGethLatestForkGasAccounting(t *testing.T) {
+	address, writer := common.HexToAddress("0x1000"), common.HexToAddress("0x2000")
 	for _, backend := range []string{"vanilla", "forked"} {
 		for _, test := range []struct {
-			name string
-			data []byte
-			gas  uint64
+			name          string
+			data          []byte
+			gas, blockGas uint64
 		}{
-			// 21,000 intrinsic + 5,000 cold clear + 2*2 PUSH0 - 4,800 refund.
-			{"refund", nil, 21_204},
-			// Before refund: 21,000 + 100*4 + 100*16 + 5,000 + 2*2 = 28,004.
-			// After refund: 23,204. Prague floor wins: 21,000 + 10*(100 + 4*100) = 26,000.
-			{"calldata floor", append(make([]byte, 100), bytes.Repeat([]byte{1}, 100)...), 26_000},
+			// Amsterdam: 12,000 base + 3,000 recipient + 2,100 cold + 10,000 write + 2*2 PUSH0.
+			// The 11,616 clearing refund is capped at 27,104/5 = 5,420; block execution gas is not refunded.
+			{"refund", nil, 21_684, 27_104},
+			// Calldata adds 2,000 intrinsic gas. The floor wins after refund: 15,000 + 200*64 = 27,800.
+			{"calldata floor", append(make([]byte, 100), bytes.Repeat([]byte{1}, 100)...), 27_800, 29_104},
 		} {
 			t.Run(backend+"/"+test.name, func(t *testing.T) {
 				account := gethtypes.Account{
@@ -94,23 +96,78 @@ func TestGethPragueCalldataFloor(t *testing.T) {
 				} else {
 					account.Storage = map[common.Hash]common.Hash{{}: common.HexToHash("0x01")}
 				}
-				testChain, sender := newGethRegressionChain(t, gethtypes.GenesisAlloc{address: account}, nil, factory)
-				// Above 2^24: Osaka's transaction gas cap must remain disabled.
+				testChain, sender := newGethRegressionChain(t, gethtypes.GenesisAlloc{
+					address: account,
+					// Yul: sstore(0, 1); stop(). This creates state, unlike the clearing transaction.
+					writer: {Code: []byte{0x60, 1, 0x5f, 0x55, 0x00}},
+				}, nil, factory)
+				// Amsterdam accepts total gas above Osaka's 2^24 execution-gas cap.
 				result := runGethRegressionTx(t, testChain, sender, address, test.data, 16_777_217)
 				require.Equal(t, test.gas, result.ExecutionResult.UsedGas)
 				require.Equal(t, test.gas, result.Receipt.GasUsed)
 				require.Equal(t, test.gas, result.Receipt.CumulativeGasUsed)
-				require.Equal(t, test.gas, testChain.PendingBlock().Header.GasUsed)
+				require.Equal(t, test.blockGas, testChain.PendingBlock().Header.GasUsed)
 				require.Equal(t, common.Hash{}, testChain.State().GetState(address, common.Hash{}))
 				// A second transaction sees the locally cleared slot and a fresh access list.
-				// Zero-to-zero has no refund: 21,000 + 2,100 cold + 100 warm + 2*2 = 23,204.
+				// Zero-to-zero has no refund: 15,000 + 2,100 cold + 2*2 = 17,104.
 				result = runGethRegressionTx(t, testChain, sender, address, nil, 100_000)
-				require.Equal(t, uint64(23_204), result.ExecutionResult.UsedGas)
-				require.Equal(t, uint64(23_204), result.Receipt.GasUsed)
-				require.Equal(t, test.gas+23_204, testChain.PendingBlock().Header.GasUsed)
+				require.Equal(t, uint64(17_104), result.ExecutionResult.UsedGas)
+				require.Equal(t, uint64(17_104), result.Receipt.GasUsed)
+				require.Equal(t, test.gas+17_104, result.Receipt.CumulativeGasUsed)
+				require.Equal(t, test.blockGas+17_104, testChain.PendingBlock().Header.GasUsed)
 				require.Equal(t, common.Hash{}, testChain.State().GetState(address, common.Hash{}))
+				// Creating a slot costs 64*1,530 = 97,920 state gas plus 27,105 execution gas.
+				result = runGethRegressionTx(t, testChain, sender, writer, nil, 200_000)
+				require.Equal(t, uint64(125_025), result.ExecutionResult.UsedGas)
+				require.Equal(t, uint64(125_025), result.Receipt.GasUsed)
+				require.Equal(t, test.gas+17_104+125_025, result.Receipt.CumulativeGasUsed)
+				// Block gas is max(total execution, total state), not the sum of receipt gas.
+				require.Equal(t, uint64(97_920), testChain.PendingBlock().Header.GasUsed)
+				require.Equal(t, common.HexToHash("0x01"), testChain.State().GetState(writer, common.Hash{}))
 			})
 		}
+	}
+	for _, test := range []struct {
+		name               string
+		call               bool
+		gasLimit, gasPrice uint64
+		wantErr            error
+	}{
+		{"transaction gas cap", false, params.MaxTxTotalGas + 1, 0, core.ErrGasLimitTooHigh},
+		{"call gas cap", true, params.MaxTxTotalGas + 1, 0, core.ErrGasLimitTooHigh},
+		// Intrinsic-gas rejection occurs after buying gas, so the sender's debit must roll back.
+		{"transaction intrinsic gas", false, 1, 1, core.ErrIntrinsicGas},
+		{"call intrinsic gas", true, 1, 1, core.ErrIntrinsicGas},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			testChain, sender := newGethRegressionChain(t, gethtypes.GenesisAlloc{
+				writer: {Code: []byte{0x60, 1, 0x5f, 0x55, 0x00}},
+			}, nil, nil)
+			balance := new(uint256.Int).Set(testChain.State().GetBalance(sender))
+			msg := &core.Message{
+				From: sender, To: &writer, GasLimit: test.gasLimit,
+				Value: new(uint256.Int), GasPrice: uint256.NewInt(test.gasPrice),
+				GasFeeCap: uint256.NewInt(test.gasPrice), GasTipCap: uint256.NewInt(test.gasPrice),
+			}
+			var err error
+			if test.call {
+				var result *core.ExecutionResult
+				require.NotPanics(t, func() { result, err = testChain.CallContract(msg, nil) })
+				require.Nil(t, result)
+			} else {
+				err = testChain.PendingBlockAddTx(msg)
+			}
+			require.ErrorContains(t, err, test.wantErr.Error())
+			require.Empty(t, testChain.PendingBlock().Messages)
+			require.Zero(t, testChain.PendingBlock().Header.GasUsed)
+			require.Zero(t, testChain.State().GetNonce(sender))
+			require.Equal(t, balance, testChain.State().GetBalance(sender))
+			require.Equal(t, common.Hash{}, testChain.State().GetState(writer, common.Hash{}))
+			// Rejection must leave enough state and block gas for a following valid transaction.
+			result := runGethRegressionTx(t, testChain, sender, writer, nil, 200_000)
+			require.Equal(t, uint64(125_025), result.Receipt.GasUsed)
+			require.Equal(t, uint64(97_920), testChain.PendingBlock().Header.GasUsed)
+		})
 	}
 }
 
@@ -140,26 +197,31 @@ func TestGethTransientStorageRollback(t *testing.T) {
 }
 
 func TestGethTopLevelInitcodeOverride(t *testing.T) {
-	for _, enforce := range []bool{false, true} {
-		name := "default override"
-		if enforce {
-			name = "enforced limit"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		enforce bool
+		size    int
+		wantErr bool
+	}{
+		{"default override", false, params.MaxInitCodeSizeAmsterdam + 1, false},
+		{"enforced at limit", true, params.MaxInitCodeSizeAmsterdam, false},
+		{"enforced over limit", true, params.MaxInitCodeSizeAmsterdam + 1, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			cfg, err := config.DefaultTestChainConfig()
 			require.NoError(t, err)
-			if enforce {
+			if test.enforce {
 				cfg.CodeSizeCheckDisabled = false
 			}
 			testChain, sender := newGethRegressionChain(t, make(gethtypes.GenesisAlloc), cfg, nil)
 			msg := &core.Message{
-				From: sender, GasLimit: 1_000_000,
+				From: sender, GasLimit: 16_000_000,
 				// STOP followed by unreachable zero padding; only initcode size can reject it.
-				Data:  make([]byte, params.MaxInitCodeSize+1),
+				Data:  make([]byte, test.size),
 				Value: new(uint256.Int), GasPrice: new(uint256.Int), GasFeeCap: new(uint256.Int), GasTipCap: new(uint256.Int),
 			}
 			err = testChain.PendingBlockAddTx(msg)
-			if enforce {
+			if test.wantErr {
 				require.ErrorContains(t, err, vm.ErrMaxInitCodeSizeExceeded.Error())
 				require.Empty(t, testChain.PendingBlock().Messages)
 				require.Zero(t, testChain.State().GetNonce(sender))
@@ -172,4 +234,64 @@ func TestGethTopLevelInitcodeOverride(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGethLatestFork(t *testing.T) {
+	address := common.HexToAddress("0x1000")
+	testChain, sender := newGethRegressionChain(t, gethtypes.GenesisAlloc{
+		// Yul: mstore(0, clz(1)); mstore(32, slotnum()); mstore(64, blobbasefee()); return(0, 96).
+		address: {Code: common.FromHex("60011e5f524b6020524a60405260605ff3")},
+	}, nil, nil)
+	t.Run("fork activation", func(t *testing.T) {
+		header := testChain.PendingBlock().Header
+		rules := testChain.chainConfig.Rules(header.Number, true, header.Time)
+		require.True(t, rules.IsBogota)
+		require.True(t, rules.IsAmsterdam)
+		// A newly added upstream fork must be reviewed even if AllDevChainProtocolChanges omits it.
+		// UBT selects an alternate state backend; BPO schedules only change blob parameters.
+		cfg := reflect.ValueOf(*testChain.chainConfig)
+		for i := 0; i < cfg.NumField(); i++ {
+			field := cfg.Type().Field(i)
+			if field.Type != reflect.TypeOf((*uint64)(nil)) || !strings.HasSuffix(field.Name, "Time") ||
+				field.Name == "UBTTime" || strings.HasPrefix(field.Name, "BPO") {
+				continue
+			}
+			require.False(t, cfg.Field(i).IsNil(), "%s must activate the latest supported execution rules", field.Name)
+			require.Zero(t, cfg.Field(i).Elem().Uint(), field.Name)
+		}
+	})
+	t.Run("opcodes and replay", func(t *testing.T) {
+		for _, slot := range []byte{1, 2} {
+			want := make([]byte, 96)
+			want[31], want[63], want[95] = 255, slot, 1
+			result := runGethRegressionTx(t, testChain, sender, address, nil, 100_000)
+			require.Equal(t, want, result.ExecutionResult.ReturnData)
+			require.NoError(t, testChain.PendingBlockCommit())
+			if slot == 1 {
+				// Synthetic slots count produced blocks independently of block-number/time jumps.
+				_, err := testChain.PendingBlockCreateWithParameters(99, 500, nil)
+				require.NoError(t, err)
+			}
+		}
+		clone, err := testChain.Clone(nil)
+		require.NoError(t, err)
+		t.Cleanup(clone.Close)
+		require.Len(t, clone.CommittedBlocks(), 3)
+		for i, block := range clone.CommittedBlocks()[1:] {
+			want := make([]byte, 96)
+			want[31], want[63], want[95] = 255, byte(i+1), 1
+			require.Equal(t, want, block.MessageResults[0].ExecutionResult.ReturnData)
+		}
+	})
+	t.Run("P256VERIFY", func(t *testing.T) {
+		testChain, sender := newGethRegressionChain(t, make(gethtypes.GenesisAlloc), nil, nil)
+		// Geth's core/vm/testdata/precompiles/p256Verify.json, CallP256Verify vector.
+		input := common.FromHex("4cee90eb86eaa050036147a12d49004b6b9c72bd725d39d4785011fe190f0b4d" +
+			"a73bd4903f0ce3b639bbbf6e8e80d16931ff4bcf5993d58468e8fb19086e8cac" +
+			"36dbcd03009df8c59286b162af3bd7fcc0450c9aa81be5d10d312af6c66b1d60" +
+			"4aebd3099c618202fcfe16ae7770b0c49ab5eadf74b754204a3bb6060e44eff3" +
+			"7618b065f9832de4ca6ca971a7a1adc826d0f7c00181a5fb2ddf79ae00b4e10e")
+		result := runGethRegressionTx(t, testChain, sender, common.HexToAddress("0x100"), input, 100_000)
+		require.Equal(t, common.LeftPadBytes([]byte{1}, 32), result.ExecutionResult.ReturnData)
+	})
 }

@@ -43,6 +43,9 @@ type TestChain struct {
 	// pendingBlock is a block currently under construction by the chain which has not yet been committed.
 	pendingBlock *types.Block
 
+	// pendingBlockGasPool retains both execution and state gas usage across transactions.
+	pendingBlockGasPool *core.GasPool
+
 	// pendingBlockContext is the vm.BlockContext for the current pending block. This is used to override the EVM
 	// interpreter's behavior, e.g. for cheatcodes. This should be set when a new EVM is created by the test chain e.g. using vm.NewEVM.
 	pendingBlockContext *vm.BlockContext
@@ -144,23 +147,22 @@ func newTestChainWithStateFactory(
 	testChainConfig *config.TestChainConfig,
 	stateFactory state.MedusaStateFactory) (*TestChain, error) {
 
-	// Copy our chain config, so it is not shared across chains.
-	chainConfig, err := utils.CopyChainConfig(params.TestChainConfig)
+	// Follow the execution forks enabled by the bundled Geth development chain.
+	// Copy the blob schedule along with the config so chains cannot mutate shared defaults.
+	devConfig := *params.AllDevChainProtocolChanges
+	devConfig.BlobScheduleConfig = params.DefaultBlobSchedule
+	chainConfig, err := utils.CopyChainConfig(&devConfig)
 	if err != nil {
 		return nil, err
 	}
-
-	// TODO: go-ethereum doesn't set prague start time for THEIR test `ChainConfig` struct.
-	//   Note: We have our own `TestChainConfig` definition that is different (second argument in this function).
-	//  We should allow the user to provide a go-ethereum `ChainConfig` to do custom fork selection, inside of our
-	//  `TestChainConfig` definition. Or we should wrap it in our own struct to simplify the options and not pollute
-	//  our overall medusa project config.
-	pragueTime := uint64(0)
-	chainConfig.PragueTime = &pragueTime
-	chainConfig.ShanghaiTime = &pragueTime
-	chainConfig.CancunTime = &pragueTime
-	// Set the default blob schedule
-	chainConfig.BlobScheduleConfig = params.DefaultBlobSchedule
+	// Preserve Medusa's chain ID rather than the development network's ID.
+	chainConfig.ChainID = new(big.Int).Set(params.TestChainConfig.ChainID)
+	// Geth v1.17.10 enables Bogota in its development config but omits Amsterdam.
+	// Bogota inherits Amsterdam's instruction set and requires its gas/state rules.
+	if chainConfig.BogotaTime != nil && chainConfig.AmsterdamTime == nil {
+		amsterdamTime := *chainConfig.BogotaTime
+		chainConfig.AmsterdamTime = &amsterdamTime
+	}
 
 	// Create our genesis definition with our default chain config.
 	genesisDefinition := &core.Genesis{
@@ -567,6 +569,12 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 
 	// Revert to our state snapshot to undo any changes.
 	state.RevertToSnapshot(snapshot)
+	if err != nil {
+		if evm.Config.Tracer != nil && evm.Config.Tracer.OnTxEnd != nil {
+			evm.Config.Tracer.OnTxEnd(nil, err)
+		}
+		return nil, err
+	}
 
 	// Gather receipt for OnTxEnd
 	receipt := &gethTypes.Receipt{Type: tx.Type()}
@@ -651,7 +659,7 @@ func (t *TestChain) PendingBlockCreateWithBaseBlockContext(baseBlockContext *typ
 	// - State root hash reflects the state after applying block updates (no transactions, so unchanged from last block)
 	// - Other hashes will populate as we apply transactions
 	// - Bloom is aggregated for each transaction in the block (for now empty).
-	// - GasUsed is aggregated for each transaction in the block (for now zero).
+	// - GasUsed is the block gas pool's usage (for now zero).
 	// - We don't care too much about difficulty and mix digest so setting them to random things
 	header := &gethTypes.Header{
 		ParentHash:  parentBlockHash,
@@ -671,9 +679,19 @@ func (t *TestChain) PendingBlockCreateWithBaseBlockContext(baseBlockContext *typ
 		MixDigest:   parentBlockHash,
 		BaseFee:     new(big.Int).Set(baseBlockContext.BaseFee),
 	}
+	if t.chainConfig.IsAmsterdam(header.Number, header.Time) {
+		var slot uint64
+		if baseBlockContext.SlotNumber != nil {
+			slot = *baseBlockContext.SlotNumber
+		} else if parentSlot := t.Head().Header.SlotNumber; parentSlot != nil {
+			slot = *parentSlot + 1
+		}
+		header.SlotNumber = &slot
+	}
 
 	// Create a new block for our test chain
 	t.pendingBlock = types.NewBlock(header)
+	t.pendingBlockGasPool = core.NewGasPool(header.GasLimit)
 
 	// Set the block hash
 	// Note that this block hash may change if cheatcodes that update the block header are used (e.g. warp)
@@ -716,8 +734,9 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 		return errors.New("could not add tx to the chain's pending block because no pending block was created")
 	}
 
-	// Create a gas pool indicating how much gas can be spent executing the transaction.
-	gasPool := core.NewGasPool(t.pendingBlock.Header.GasLimit - t.pendingBlock.Header.GasUsed)
+	// Keep both gas dimensions for the whole block. Receipt gas is a separate,
+	// refunded scalar and cannot reconstruct Amsterdam's remaining block budget.
+	gasPool := t.pendingBlockGasPool
 
 	// Create a tx from our msg, for hashing/receipt purposes
 	tx := utils.MessageToTransaction(message)
@@ -758,9 +777,13 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 
 	// Apply our transaction
 	var usedGas uint64
+	stateSnapshot := t.state.Snapshot()
+	gasSnapshot := gasPool.Snapshot()
 	extendedTracerRouter.CaptureTxStartState(t.state)
 	receipt, executionResult, err := vendored.EVMApplyTransaction(message, t.chainConfig, t.testChainConfig, &t.pendingBlock.Header.Coinbase, gasPool, t.state, t.pendingBlock.Header.Number, t.pendingBlock.Hash, tx, &usedGas, evm)
 	if err != nil {
+		t.state.RevertToSnapshot(stateSnapshot)
+		gasPool.Set(gasSnapshot)
 		return fmt.Errorf("test chain state write error when adding tx to pending block: %v", err)
 	}
 
@@ -776,7 +799,7 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 	t.transactionTracerRouter.CaptureTxEndSetAdditionalResults(messageResult)
 
 	// Update our gas used in the block header
-	t.pendingBlock.Header.GasUsed += receipt.GasUsed
+	t.pendingBlock.Header.GasUsed = gasPool.Used()
 	// Update our block's bloom filter
 	t.pendingBlock.Header.Bloom.Add(receipt.Bloom.Bytes())
 	// Update our block's transactions and results.
@@ -844,6 +867,7 @@ func (t *TestChain) PendingBlockCommit() error {
 	// Clear our pending block, but keep a copy of it to emit our event
 	pendingBlock := t.pendingBlock
 	t.pendingBlock = nil
+	t.pendingBlockGasPool = nil
 
 	// Emit our event for committing a new block as the chain head
 	err = t.Events.PendingBlockCommitted.Publish(PendingBlockCommittedEvent{
@@ -867,6 +891,7 @@ func (t *TestChain) PendingBlockDiscard() error {
 	// Clear our pending block, but keep a copy of it to emit our event
 	pendingBlock := t.pendingBlock
 	t.pendingBlock = nil
+	t.pendingBlockGasPool = nil
 	t.pendingBlockContext = nil
 	t.pendingBlockChainConfig = nil
 

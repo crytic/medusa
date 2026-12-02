@@ -61,7 +61,7 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 	} else {
 		root = statedb.IntermediateRoot(evm.GetRules()).Bytes()
 	}
-	*usedGas += result.UsedGas
+	*usedGas = gp.CumulativeUsed()
 
 	// TODO: Explore using the MakeReceipt function in `core`. The core risk is an interface conversion which will have
 	//  a potential perf hit

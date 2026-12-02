@@ -8,6 +8,7 @@ import (
 	"github.com/crytic/medusa-geth/common/hexutil"
 	"github.com/crytic/medusa-geth/core"
 	coreTypes "github.com/crytic/medusa-geth/core/types"
+	"github.com/crytic/medusa-geth/params"
 	"github.com/crytic/medusa/chain"
 	"github.com/crytic/medusa/logging"
 	"github.com/holiman/uint256"
@@ -158,9 +159,9 @@ func (m *CallMessage) FillFromTestChainProperties(chain *chain.TestChain) {
 	// Set our nonce for this
 	m.Nonce = chain.State().GetNonce(m.From)
 
-	// If a gas limit was not provided, allow the entire block gas limit to be used for this message.
+	// If no gas limit was provided, use the block budget up to the protocol's transaction limit.
 	if m.GasLimit == 0 {
-		m.GasLimit = chain.BlockGasLimit
+		m.GasLimit = min(chain.BlockGasLimit, params.MaxTxTotalGas)
 	}
 
 	// If a gas price was not provided, we use 1 as a default.
