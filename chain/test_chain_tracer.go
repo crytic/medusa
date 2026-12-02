@@ -18,6 +18,10 @@ type TestChainTracer struct {
 	// tracers.Tracer is extended by this logger.
 	*tracers.Tracer
 
+	// CaptureTxStartState receives the actual execution state before OnTxStart.
+	// Upstream's VMContext exposes a read-only state view, which does not provide logs.
+	CaptureTxStartState func(state types.MedusaStateDB)
+
 	// CaptureTxEndSetAdditionalResults can be used to set additional results captured from execution tracing. If this
 	// tracer is used during transaction execution (block creation), the results can later be queried from the block.
 	// This method will only be called on the added tracer if it implements the extended TestChainTracer interface.
@@ -46,7 +50,11 @@ func NewTestChainTracerRouter() *TestChainTracerRouter {
 			OnOpcode:  tracer.OnOpcode,
 		},
 	}
-	tracer.nativeTracer = &TestChainTracer{Tracer: innerTracer, CaptureTxEndSetAdditionalResults: tracer.CaptureTxEndSetAdditionalResults}
+	tracer.nativeTracer = &TestChainTracer{
+		Tracer:                           innerTracer,
+		CaptureTxStartState:              tracer.CaptureTxStartState,
+		CaptureTxEndSetAdditionalResults: tracer.CaptureTxEndSetAdditionalResults,
+	}
 
 	return tracer
 
@@ -70,6 +78,15 @@ func (t *TestChainTracerRouter) AddTracers(tracers ...*TestChainTracer) {
 // Tracers returns the tracers.Tracer instances added to the TestChainTracerRouter.
 func (t *TestChainTracerRouter) Tracers() []*TestChainTracer {
 	return slices.Clone(t.tracers)
+}
+
+// CaptureTxStartState forwards the execution state through nested tracer routers.
+func (t *TestChainTracerRouter) CaptureTxStartState(state types.MedusaStateDB) {
+	for _, tracer := range t.tracers {
+		if tracer.CaptureTxStartState != nil {
+			tracer.CaptureTxStartState(state)
+		}
+	}
 }
 
 // OnTxStart is called upon the start of transaction execution, as defined by tracers.Tracer.

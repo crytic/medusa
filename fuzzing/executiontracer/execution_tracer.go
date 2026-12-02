@@ -45,6 +45,10 @@ type ExecutionTracer struct {
 	// evm refers to the EVM instance last captured.
 	evmContext *tracing.VMContext
 
+	// executionState provides transaction logs that are absent from the EVM's
+	// read-only tracer view. It is supplied by TestChain for each execution.
+	executionState types.MedusaStateDB
+
 	// trace represents the current execution trace captured by this tracer.
 	trace *ExecutionTrace
 
@@ -94,7 +98,12 @@ func NewExecutionTracer(contractDefinitions contracts.Contracts, testChain *chai
 			OnOpcode:  tracer.OnOpcode,
 		},
 	}
-	tracer.nativeTracer = &chain.TestChainTracer{Tracer: innerTracer, CaptureTxEndSetAdditionalResults: nil}
+	tracer.nativeTracer = &chain.TestChainTracer{
+		Tracer: innerTracer,
+		CaptureTxStartState: func(state types.MedusaStateDB) {
+			tracer.executionState = state
+		},
+	}
 
 	return tracer
 }
@@ -108,6 +117,8 @@ func (t *ExecutionTracer) NativeTracer() *chain.TestChainTracer {
 // Close sets the traceMap to nil and should be called after the execution tracer is finished being used.
 func (t *ExecutionTracer) Close() {
 	t.traceMap = nil
+	t.executionState = nil
+	t.evmContext = nil
 }
 
 // GetTrace returns the currently recording or last recorded execution trace by the tracer.
@@ -120,6 +131,10 @@ func (t *ExecutionTracer) GetTrace(txHash common.Hash) *ExecutionTrace {
 
 // OnTxEnd is called upon the end of transaction execution, as defined by tracers.Tracer.
 func (t *ExecutionTracer) OnTxEnd(receipt *coretypes.Receipt, err error) {
+	defer func() {
+		t.executionState = nil
+		t.evmContext = nil
+	}()
 	// We avoid storing the trace for this transaction. An error should realistically only occur if we hit a block gas
 	// limit error. In this case, the transaction will be retried in the next block and we can retrieve the trace at
 	// that time.
@@ -316,7 +331,7 @@ func (t *ExecutionTracer) OnOpcode(pc uint64, op byte, gas, cost uint64, scope t
 		t.onNextCaptureState = append(t.onNextCaptureState, func() {
 			blockNumber := t.evmContext.BlockNumber.Uint64()
 			blockHash, _ := t.testChain.BlockHashFromNumber(blockNumber)
-			logs := t.evmContext.StateDB.(types.MedusaStateDB).GetLogs(t.currentTxHash, blockNumber, blockHash)
+			logs := t.executionState.GetLogs(t.currentTxHash, blockNumber, blockHash, t.evmContext.Time)
 			if len(logs) > 0 {
 				t.currentCallFrame.Operations = append(t.currentCallFrame.Operations, logs[len(logs)-1])
 			}

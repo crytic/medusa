@@ -9,6 +9,7 @@ import (
 	gethstate "github.com/crytic/medusa-geth/core/state"
 	"github.com/crytic/medusa-geth/core/tracing"
 	"github.com/crytic/medusa-geth/core/types"
+	"github.com/crytic/medusa-geth/params"
 	types2 "github.com/crytic/medusa/chain/types"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/assert"
@@ -42,7 +43,7 @@ func TestForkedStateDB(t *testing.T) {
 
 	stateDb1.SetNonce(newAccount, newAccountData.Nonce, tracing.NonceChangeUnspecified)
 	assert.True(t, stateDb1.Exist(newAccount))
-	stateDb1.SetCode(newAccount, newAccountData.Code)
+	stateDb1.SetCode(newAccount, newAccountData.Code, tracing.CodeChangeUnspecified)
 	stateDb1.SetBalance(newAccount, newAccountData.Balance, tracing.BalanceChangeUnspecified)
 	checkAccountAgainstFixture(t, stateDb1, newAccount, newAccountData)
 
@@ -53,7 +54,7 @@ func TestForkedStateDB(t *testing.T) {
 	assert.False(t, stateDb1.Exist(newAccount))
 
 	// now we want to test to verify our fork-populated data is being persisted
-	root, err := stateDb1.Commit(1, true, true)
+	root, err := stateDb1.Commit(params.Rules{IsEIP158: true, IsCancun: true}, 1)
 	assert.NoError(t, err)
 	stateDb2, err := factory.New(root, cachingDb)
 	assert.NoError(t, err)
@@ -177,7 +178,7 @@ func TestForkedBackendDifferential(t *testing.T) {
 		fixture.StateObjectContract.Balance,
 		tracing.BalanceChangeUnspecified)
 	gethStateDb.SetNonce(fixture.StateObjectContractAddress, fixture.StateObjectContract.Nonce, tracing.NonceChangeUnspecified)
-	gethStateDb.SetCode(fixture.StateObjectContractAddress, fixture.StateObjectContract.Code)
+	gethStateDb.SetCode(fixture.StateObjectContractAddress, fixture.StateObjectContract.Code, tracing.CodeChangeUnspecified)
 	// eoa
 	gethStateDb.SetBalance(
 		fixture.StateObjectEOAAddress,
