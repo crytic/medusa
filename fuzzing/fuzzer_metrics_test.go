@@ -14,6 +14,8 @@ import (
 	"github.com/crytic/medusa/fuzzing/executiontracer"
 )
 
+// TestFuzzerMetricsZero checks that an uninitialized fuzzer and a zero-value
+// snapshot report zero counters and unavailable coverage.
 func TestFuzzerMetricsZero(t *testing.T) {
 	assertZeroFuzzerMetrics(t, new(Fuzzer).Metrics())
 	assertZeroFuzzerMetrics(t, FuzzerMetricsSnapshot{})
@@ -37,6 +39,8 @@ func assertCoverageMarkers(t *testing.T, snapshot FuzzerMetricsSnapshot, want ui
 	}
 }
 
+// TestFuzzerMetricsSnapshotDetached verifies that a saved snapshot retains large
+// counter values as the worker advances and the caller modifies returned values.
 func TestFuzzerMetricsSnapshotDetached(t *testing.T) {
 	f := &Fuzzer{metrics: newFuzzerMetrics(1, nil)}
 	worker := &f.metrics.workerMetrics[0]
@@ -69,6 +73,8 @@ func TestFuzzerMetricsSnapshotDetached(t *testing.T) {
 	}
 }
 
+// TestFuzzerMetricsCoverageLifecycle checks coverage availability and retention
+// across campaign starts, including setup failure and disabled coverage.
 func TestFuzzerMetricsCoverageLifecycle(t *testing.T) {
 	cfg, err := config.GetDefaultProjectConfig("")
 	if err != nil {
@@ -142,6 +148,8 @@ func TestFuzzerMetricsCoverageLifecycle(t *testing.T) {
 	assertZeroFuzzerMetrics(t, f.Metrics())
 }
 
+// TestFuzzerMetricsConcurrentSampling checks that call and gas totals agree
+// during concurrent updates and that final totals include every worker.
 func TestFuzzerMetricsConcurrentSampling(t *testing.T) {
 	const workers, updates, gasPerCall = 3, 500, 101
 	f := &Fuzzer{metrics: newFuzzerMetrics(workers, nil)}
