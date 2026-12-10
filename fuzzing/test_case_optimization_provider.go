@@ -11,10 +11,8 @@ import (
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/crytic/medusa/fuzzing/contracts"
 	"github.com/crytic/medusa/fuzzing/executiontracer"
+	"github.com/crytic/medusa/fuzzing/testcases"
 )
-
-// MIN_INT is the minimum value for an int256 in hexadecimal
-const MIN_INT = "-8000000000000000000000000000000000000000000000000000000000000000"
 
 // OptimizationTestCaseProvider is a provider for on-chain optimization tests.
 // Optimization tests are represented as publicly-accessible functions which have a name prefix specified by a
@@ -32,7 +30,10 @@ type OptimizationTestCaseProvider struct {
 	shrinkingRequestedLock sync.Mutex
 
 	// testCases is a map of contract-method IDs to optimization test cases.
-	testCases map[contracts.ContractMethodID]*OptimizationTestCase
+	testCases map[contracts.ContractMethodID]*testcases.OptimizationTestCase
+
+	// pendingShrinkRequests stores the latest shrink request per method ID until a worker processes them.
+	pendingShrinkRequests map[contracts.ContractMethodID]*ShrinkCallSequenceRequest
 
 	// testCasesLock is used for thread-synchronization when updating testCases
 	testCasesLock sync.Mutex
@@ -106,7 +107,7 @@ func (t *OptimizationTestCaseProvider) runOptimizationTest(worker *FuzzerWorker,
 	// If the execution reverted or we have an empty return data, we know that we did not retrieve anything valuable
 	// so we maintain the minimum value
 	if executionResult.Failed() || len(executionResult.Return()) == 0 {
-		minInt256, _ := new(big.Int).SetString(MIN_INT, 16)
+		minInt256, _ := new(big.Int).SetString(testcases.MIN_INT, 16)
 		return minInt256, nil, nil
 	}
 
@@ -134,7 +135,8 @@ func (t *OptimizationTestCaseProvider) runOptimizationTest(worker *FuzzerWorker,
 // in a "not started" state for every optimization test method discovered in the contract definitions known to the Fuzzer.
 func (t *OptimizationTestCaseProvider) onFuzzerStarting(event FuzzerStartingEvent) error {
 	// Reset our state
-	t.testCases = make(map[contracts.ContractMethodID]*OptimizationTestCase)
+	t.testCases = make(map[contracts.ContractMethodID]*testcases.OptimizationTestCase)
+	t.pendingShrinkRequests = make(map[contracts.ContractMethodID]*ShrinkCallSequenceRequest)
 	t.workerStates = make([]optimizationTestCaseProviderWorkerState, t.fuzzer.Config().Fuzzing.Workers)
 
 	// Create a test case for every optimization test method.
@@ -148,16 +150,10 @@ func (t *OptimizationTestCaseProvider) onFuzzerStarting(event FuzzerStartingEven
 			// Create local variables to avoid pointer types in the loop being overridden.
 			contract := contract
 			method := method
-			minInt256, _ := new(big.Int).SetString(MIN_INT, 16)
+			minInt256, _ := new(big.Int).SetString(testcases.MIN_INT, 16)
 
 			// Create our optimization test case
-			optimizationTestCase := &OptimizationTestCase{
-				status:         TestCaseStatusNotStarted,
-				targetContract: contract,
-				targetMethod:   method,
-				callSequence:   nil,
-				value:          minInt256,
-			}
+			optimizationTestCase := testcases.NewOptimizationTestCase(testcases.TestCaseStatusNotStarted, contract, method, minInt256)
 
 			// Add to our test cases and register them with the fuzzer
 			methodId := contracts.GetContractMethodID(contract, &method)
@@ -208,14 +204,15 @@ func (t *OptimizationTestCaseProvider) onWorkerTestingComplete(event FuzzerWorke
 	}
 	t.shrinkingRequestedLock.Unlock()
 
-	// Iterate across each test case to see if there is a shrink request for it
-	for _, testCase := range t.testCases {
-		// We have a shrink request, let's send it to the fuzzer worker
-		if testCase.shrinkCallSequenceRequest != nil {
-			event.Worker.shrinkCallSequenceRequests = append(event.Worker.shrinkCallSequenceRequests, *testCase.shrinkCallSequenceRequest)
-			testCase.shrinkCallSequenceRequest = nil
+	// Iterate across each pending shrink request and send it to the fuzzer worker
+	t.testCasesLock.Lock()
+	for methodId, shrinkRequest := range t.pendingShrinkRequests {
+		if shrinkRequest != nil {
+			event.Worker.shrinkCallSequenceRequests = append(event.Worker.shrinkCallSequenceRequests, *shrinkRequest)
+			delete(t.pendingShrinkRequests, methodId)
 		}
 	}
+	t.testCasesLock.Unlock()
 	return nil
 }
 
@@ -241,10 +238,10 @@ func (t *OptimizationTestCaseProvider) onWorkerDeployedContractAdded(event Fuzze
 		t.testCasesLock.Unlock()
 
 		if optimizationTestCaseExists {
-			if optimizationTestCase.Status() == TestCaseStatusNotStarted {
-				optimizationTestCase.status = TestCaseStatusRunning
+			if optimizationTestCase.Status() == testcases.TestCaseStatusNotStarted {
+				optimizationTestCase.SetStatus(testcases.TestCaseStatusRunning)
 			}
-			if optimizationTestCase.Status() != TestCaseStatusFailed {
+			if optimizationTestCase.Status() != testcases.TestCaseStatusFailed {
 				// Create our optimization test method reference.
 				workerState := &t.workerStates[event.Worker.WorkerIndex()]
 				workerState.optimizationTestMethodsLock.Lock()
@@ -315,10 +312,10 @@ func (t *OptimizationTestCaseProvider) callSequencePostCallTest(worker *FuzzerWo
 		// If we updated the test case's maximum value, we update our state immediately. Note that we are allowing
 		// for races here. We also update the test case's cached shrink request.
 		// TODO: Should we allow for races here?
-		if newValue.Cmp(testCase.value) == 1 {
+		if newValue.Cmp(testCase.Value()) == 1 {
 			// Update the test case's value and call sequence
-			testCase.value = newValue
-			testCase.callSequence = &callSequence
+			testCase.SetValue(newValue)
+			testCase.SetCallSequence(&callSequence)
 
 			// Create a request to shrink this call sequence.
 			shrinkRequest := ShrinkCallSequenceRequest{
@@ -366,15 +363,17 @@ func (t *OptimizationTestCaseProvider) callSequencePostCallTest(worker *FuzzerWo
 					}
 
 					// Update call sequence and trace
-					testCase.callSequence = &shrunkenCallSequence
-					testCase.optimizationTestTrace = executionTrace
+					testCase.SetCallSequence(&shrunkenCallSequence)
+					testCase.SetTrace(executionTrace)
 					return nil
 				},
 				RecordResultInCorpus: true,
 			}
 
-			// Update the shrink request attached to this test case
-			testCase.shrinkCallSequenceRequest = &shrinkRequest
+			// Update the pending shrink request attached to this optimization test method
+			t.testCasesLock.Lock()
+			t.pendingShrinkRequests[optimizationTestMethodId] = &shrinkRequest
+			t.testCasesLock.Unlock()
 		}
 	}
 

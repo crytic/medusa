@@ -1,4 +1,4 @@
-package fuzzing
+package testcases
 
 import (
 	"fmt"
@@ -26,15 +26,39 @@ type PropertyTestCase struct {
 	propertyTestTrace *executiontracer.ExecutionTrace
 }
 
+// NewPropertyTestCase creates a new PropertyTestCase with the given initial status, target contract, and method.
+func NewPropertyTestCase(status TestCaseStatus, targetContract *fuzzerTypes.Contract, targetMethod abi.Method) *PropertyTestCase {
+	return &PropertyTestCase{
+		status:         status,
+		targetContract: targetContract,
+		targetMethod:   targetMethod,
+	}
+}
+
 // Status describes the TestCaseStatus used to define the current state of the test.
 func (t *PropertyTestCase) Status() TestCaseStatus {
 	return t.status
+}
+
+// SetStatus updates the current status of the property test case.
+func (t *PropertyTestCase) SetStatus(status TestCaseStatus) {
+	t.status = status
 }
 
 // CallSequence describes the types.CallSequence of calls sent to the EVM which resulted in this TestCase result.
 // This should be nil if the result is not related to the CallSequence.
 func (t *PropertyTestCase) CallSequence() *calls.CallSequence {
 	return t.callSequence
+}
+
+// SetCallSequence sets the call sequence that falsified the property.
+func (t *PropertyTestCase) SetCallSequence(callSequence *calls.CallSequence) {
+	t.callSequence = callSequence
+}
+
+// SetTrace attaches the execution trace for the falsifying call sequence.
+func (t *PropertyTestCase) SetTrace(trace *executiontracer.ExecutionTrace) {
+	t.propertyTestTrace = trace
 }
 
 // Name describes the name of the test case.

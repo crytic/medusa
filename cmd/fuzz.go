@@ -11,6 +11,7 @@ import (
 
 	"github.com/crytic/medusa/fuzzing"
 	"github.com/crytic/medusa/fuzzing/config"
+	"github.com/crytic/medusa/fuzzing/testcases"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -171,7 +172,7 @@ func cmdRunFuzz(cmd *cobra.Command, args []string) error {
 	}
 
 	// If we have failed test cases, we'll want to return a special exit code
-	if len(fuzzer.TestCasesWithStatus(fuzzing.TestCaseStatusFailed)) > 0 {
+	if len(fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)) > 0 {
 		return exitcodes.NewErrorWithExitCode(fuzzErr, exitcodes.ExitCodeTestFailed)
 	}
 
