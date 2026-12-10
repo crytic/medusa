@@ -17,6 +17,7 @@ import (
 	"github.com/crytic/medusa/events"
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/executiontracer"
+	"github.com/crytic/medusa/fuzzing/testcases"
 	"github.com/crytic/medusa/fuzzing/valuegeneration"
 
 	"github.com/crytic/medusa/fuzzing/config"
@@ -224,7 +225,7 @@ func TestAssertionsAndProperties(t *testing.T) {
 			assert.NoError(t, err)
 
 			// Check for failed assertion tests. We expect none.
-			assert.EqualValues(f.t, 2, len(f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)), "Expected one failure from a property test, and one failure from an assertion test.")
+			assert.EqualValues(f.t, 2, len(f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)), "Expected one failure from a property test, and one failure from an assertion test.")
 		},
 	})
 }
@@ -250,9 +251,9 @@ func TestOptimizationMode(t *testing.T) {
 				assert.NoError(t, err)
 
 				// Check the value found for optimization test
-				var testCases = f.fuzzer.TestCasesWithStatus(TestCaseStatusPassed)
+				var testCases = f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusPassed)
 				for _, testCase := range testCases {
-					if optimizationTestCase, ok := testCase.(*OptimizationTestCase); ok {
+					if optimizationTestCase, ok := testCase.(*testcases.OptimizationTestCase); ok {
 						assert.EqualValues(t, optimizationTestCase.Value().Cmp(big.NewInt(4241)), 0)
 					}
 				}
@@ -444,7 +445,7 @@ func TestConsoleLog(t *testing.T) {
 				assert.NoError(t, err)
 
 				// Check for failed assertion tests.
-				failedTestCase := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+				failedTestCase := f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)
 				assert.NotEmpty(t, failedTestCase, "expected to have failed test cases")
 
 				// Obtain our first failed test case, get the message, and verify it contains our assertion failed.
@@ -732,7 +733,7 @@ func TestExecutionTraces(t *testing.T) {
 				assert.NoError(t, err)
 
 				// Check for failed assertion tests.
-				failedTestCase := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+				failedTestCase := f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)
 				assert.NotEmpty(t, failedTestCase, "expected to have failed test cases")
 
 				// Obtain our first failed test case, get the message, and verify it contains our assertion failed.
@@ -783,7 +784,7 @@ func TestLabelCheatCode(t *testing.T) {
 			assert.NoError(t, err)
 
 			// Check for failed assertion tests.
-			failedTestCase := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+			failedTestCase := f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)
 			assert.NotEmpty(t, failedTestCase, "expected to have failed test cases")
 
 			// Obtain our first failed test case, get the message, and verify it contains our assertion failed.
@@ -833,7 +834,7 @@ func TestTestingScope(t *testing.T) {
 				}
 
 				// Check for any failed tests and verify coverage was captured
-				assert.EqualValues(t, len(f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)), expectedFailureCount)
+				assert.EqualValues(t, len(f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)), expectedFailureCount)
 			},
 		})
 	}
@@ -873,7 +874,7 @@ func TestDeploymentsWithArgs(t *testing.T) {
 			assert.NoError(t, err)
 
 			// Check to see if there are any failures
-			assert.EqualValues(t, len(f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)), 4)
+			assert.EqualValues(t, len(f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)), 4)
 		},
 	})
 }
@@ -1292,7 +1293,7 @@ func TestVerbosityLevels(t *testing.T) {
 				assert.NoError(t, err)
 
 				// Check for failed assertion tests.
-				failedTestCase := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+				failedTestCase := f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)
 				assert.NotEmpty(t, failedTestCase, "expected to have failed test cases")
 
 				// Obtain our first failed test case, get the message, and verify it contains our assertion failed.
@@ -1357,7 +1358,7 @@ func TestExternalLibraryDependency(t *testing.T) {
 			assert.NoError(t, err)
 
 			// Check for failed assertion tests.
-			failedTestCase := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+			failedTestCase := f.fuzzer.TestCasesWithStatus(testcases.TestCaseStatusFailed)
 			assert.NotEmpty(t, failedTestCase, "expected to have failed test cases")
 
 			// Obtain our first failed test case, get the message, and verify it contains our assertion failed.
