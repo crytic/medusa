@@ -244,8 +244,9 @@ jobs:
           npm install hardhat &
           NPM_PID=$!
 
-          # Wait for all
-          wait $UV_PID1 $UV_PID2 $UV_PID3 $NPM_PID
+          for pid in "$UV_PID1" "$UV_PID2" "$UV_PID3" "$NPM_PID"; do
+            wait "$pid"
+          done
 
       - name: Cache solc
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
