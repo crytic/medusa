@@ -651,17 +651,35 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 		return nil
 	})
 
-	// Freeze a set of `fw.deployedContracts`'s keys so that we have a set of addresses present in baseTestChain.
-	// Feed this set to the coverage tracer.
-	initialContractsSet := make(map[common.Address]struct{}, len(fw.deployedContracts))
-	for addr := range fw.deployedContracts {
-		initialContractsSet[addr] = struct{}{}
+	if fw.coverageTracer != nil {
+		// Freeze a set of `fw.deployedContracts`'s keys so that we have a set of addresses present in baseTestChain.
+		// Feed this set to the coverage tracer.
+		initialContractsSet := make(map[common.Address]struct{}, len(fw.deployedContracts))
+		for addr := range fw.deployedContracts {
+			initialContractsSet[addr] = struct{}{}
+		}
+		fw.coverageTracer.SetInitialContractsSet(&initialContractsSet)
 	}
-	fw.coverageTracer.SetInitialContractsSet(&initialContractsSet)
 
 	// If we encountered an error during cloning, return it.
 	if err != nil {
 		return false, err
+	}
+
+	// Register genesis-loaded contracts with their ABIs.
+	// These contracts are already deployed (loaded from genesis state) so they don't trigger
+	// the normal deployment events that would otherwise populate deployedContracts.
+	if len(fw.fuzzer.config.Fuzzing.TestChainConfig.GenesisContractMappings) > 0 {
+		if err := fw.fuzzer.applyGenesisContractMappings(fw.deployedContracts); err != nil {
+			return false, err
+		}
+		// Add only the genesis-mapped addresses to the value set so the fuzzer generates calls to them.
+		for addrStr := range fw.fuzzer.config.Fuzzing.TestChainConfig.GenesisContractMappings {
+			if addr, err := utils.HexStringToAddress(addrStr); err == nil {
+				fw.valueSet.AddAddress(addr)
+			}
+		}
+		fw.updateMethods()
 	}
 
 	// Defer the closing of the test chain object
