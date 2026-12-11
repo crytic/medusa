@@ -1,6 +1,10 @@
 name: Docker
 
 on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .github/workflows/docker.yml
   push:
     branches:
       - master
@@ -12,7 +16,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-image:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and test the runtime image
+        run: |
+          docker build --target final-ubuntu -t medusa-test .
+          docker run --rm medusa-test node --version
+          docker run --rm medusa-test medusa --version
+
   docker:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
