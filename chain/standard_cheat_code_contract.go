@@ -306,7 +306,7 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 		func(tracer *cheatCodeTracer, inputs []any) ([]any, *cheatCodeRawReturnData) {
 			account := inputs[0].(common.Address)
 			code := inputs[1].([]byte)
-			tracer.chain.State().SetCode(account, code)
+			tracer.chain.State().SetCode(account, code, tracing.CodeChangeUnspecified)
 			return nil, nil
 		},
 	)

@@ -20,6 +20,9 @@ type BaseBlockContext struct {
 	BaseFee *big.Int
 	// Coinbase represents the coinbase of the block when it was first created.
 	Coinbase common.Address
+	// SlotNumber preserves the synthetic consensus slot through block replay.
+	// When absent, the test chain assigns the next slot after its current head.
+	SlotNumber *uint64
 }
 
 // NewBaseBlockContext returns a new BaseBlockContext with the provided parameters.
