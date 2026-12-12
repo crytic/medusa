@@ -22,6 +22,7 @@ import (
 	"github.com/crytic/medusa/fuzzing/reverts"
 
 	"github.com/crytic/medusa/fuzzing/coverage"
+	"github.com/crytic/medusa/fuzzing/testcases"
 	"github.com/crytic/medusa/logging"
 	"github.com/crytic/medusa/logging/colors"
 	"github.com/rs/zerolog"
@@ -70,9 +71,6 @@ type Fuzzer struct {
 	// contractDefinitions defines targets to be fuzzed once their deployment is detected. They are derived from
 	// compilations.
 	contractDefinitions fuzzerTypes.Contracts
-	// slitherResults holds the results obtained from slither. At the moment we do not have use for storing this in the
-	// Fuzzer but down the line we can use slither for other capabilities that may require storage of the results.
-	slitherResults *compilationTypes.SlitherResults
 
 	// baseValueSet represents a valuegeneration.ValueSet containing input values for our fuzz tests.
 	baseValueSet *valuegeneration.ValueSet
@@ -95,11 +93,11 @@ type Fuzzer struct {
 	randomProvider *rand.Rand
 
 	// testCases contains every TestCase registered with the Fuzzer.
-	testCases []TestCase
+	testCases []testcases.TestCase
 	// testCasesLock provides thread-synchronization to avoid race conditions when accessing or updating test cases.
 	testCasesLock sync.Mutex
 	// testCasesFinished describes test cases already reported as having been finalized.
-	testCasesFinished map[string]TestCase
+	testCasesFinished map[string]testcases.TestCase
 
 	// Events describes the event system for the Fuzzer.
 	Events FuzzerEvents
@@ -217,8 +215,8 @@ func NewFuzzer(config config.ProjectConfig) (*Fuzzer, error) {
 		deployer:            deployer,
 		baseValueSet:        valuegeneration.NewValueSet(),
 		contractDefinitions: make(fuzzerTypes.Contracts, 0),
-		testCases:           make([]TestCase, 0),
-		testCasesFinished:   make(map[string]TestCase),
+		testCases:           make([]testcases.TestCase, 0),
+		testCasesFinished:   make(map[string]testcases.TestCase),
 		revertReporter:      revertReporter,
 		corpusPruner:        corpusPruner,
 		Hooks: FuzzerHooks{
@@ -405,24 +403,24 @@ func (f *Fuzzer) isLibrary(name string) bool {
 }
 
 // TestCases exposes the underlying tests run during the fuzzing campaign.
-func (f *Fuzzer) TestCases() []TestCase {
+func (f *Fuzzer) TestCases() []testcases.TestCase {
 	return f.testCases
 }
 
 // TestCasesWithStatus exposes the underlying tests with the provided status.
-func (f *Fuzzer) TestCasesWithStatus(status TestCaseStatus) []TestCase {
+func (f *Fuzzer) TestCasesWithStatus(status testcases.TestCaseStatus) []testcases.TestCase {
 	// Acquire a thread lock to avoid race conditions
 	f.testCasesLock.Lock()
 	defer f.testCasesLock.Unlock()
 
 	// Collect all test cases with matching statuses.
-	return utils.SliceWhere(f.testCases, func(t TestCase) bool {
+	return utils.SliceWhere(f.testCases, func(t testcases.TestCase) bool {
 		return t.Status() == status
 	})
 }
 
 // RegisterTestCase registers a new TestCase with the Fuzzer.
-func (f *Fuzzer) RegisterTestCase(testCase TestCase) {
+func (f *Fuzzer) RegisterTestCase(testCase testcases.TestCase) {
 	// Acquire a thread lock to avoid race conditions
 	f.testCasesLock.Lock()
 	defer f.testCasesLock.Unlock()
@@ -435,7 +433,7 @@ func (f *Fuzzer) RegisterTestCase(testCase TestCase) {
 }
 
 // ReportTestCaseFinished is used to report a TestCase status as finalized to the Fuzzer.
-func (f *Fuzzer) ReportTestCaseFinished(testCase TestCase) {
+func (f *Fuzzer) ReportTestCaseFinished(testCase testcases.TestCase) {
 	// Acquire a thread lock to avoid race conditions
 	f.testCasesLock.Lock()
 	defer f.testCasesLock.Unlock()
@@ -455,7 +453,7 @@ func (f *Fuzzer) ReportTestCaseFinished(testCase TestCase) {
 	}
 
 	// If the config specifies, we stop after the first failed test reported.
-	if testCase.Status() == TestCaseStatusFailed && f.config.Fuzzing.Testing.StopOnFailedTest {
+	if testCase.Status() == testcases.TestCaseStatusFailed && f.config.Fuzzing.Testing.StopOnFailedTest {
 		f.Stop()
 	}
 }
@@ -489,7 +487,6 @@ func (f *Fuzzer) AddCompilationTargets(compilations []compilationTypes.Compilati
 
 	// If we have results and there were no errors, we will seed the value set using the slither results
 	if !seedFromAST {
-		f.slitherResults = slitherResults
 		// Seed our base value set with the constants extracted by Slither
 		f.baseValueSet.SeedFromSlither(slitherResults)
 	}
@@ -962,12 +959,40 @@ func (f *Fuzzer) spawnWorkersLoop(baseTestChain *chain.TestChain) error {
 		}
 	}
 
-	// Define a flag that indicates whether we have cancelled fuzzing or not
+	// Define a flag that indicates whether we have cancelled fuzzing or not, and synchronize shared loop state
 	working := !utils.CheckContextDone(f.ctx)
+	var err error
+	var stateLock sync.Mutex
+	var wg sync.WaitGroup
+
+	// isRunning checks whether the spawn loop should continue without racing on err or working.
+	isRunning := func() bool {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		return err == nil && working
+	}
+
+	// getErr returns the first error recorded by the spawn loop or any worker goroutine.
+	getErr := func() error {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		return err
+	}
+
+	// recordErr stores the first non-nil error encountered across worker goroutines.
+	recordErr := func(workerErr error) {
+		if workerErr == nil {
+			return
+		}
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if err == nil {
+			err = workerErr
+		}
+	}
 
 	// Create workers and start fuzzing.
-	var err error
-	for err == nil && working {
+	for isRunning() {
 		// Send an item into our channel to queue up a spot. This will block us if we hit capacity until a worker
 		// slot is freed up.
 		threadReserveChannel <- struct{}{}
@@ -981,32 +1006,30 @@ func (f *Fuzzer) spawnWorkersLoop(baseTestChain *chain.TestChain) error {
 		// Run our goroutine. This should take our queued struct out of the channel once it's done,
 		// keeping us at our desired thread capacity. If we encounter an error, we store it and continue
 		// processing the cleanup logic to exit gracefully.
+		wg.Add(1)
 		go func(workerSlotInfo availableWorkerSlot) {
+			defer wg.Done()
+
 			// Create a new worker for this fuzzing.
 			worker, workerCreatedErr := newFuzzerWorker(f, workerSlotInfo.index, workerSlotInfo.randomProvider)
 			f.workers[workerSlotInfo.index] = worker
-			if err == nil && workerCreatedErr != nil {
-				err = workerCreatedErr
-			}
+			recordErr(workerCreatedErr)
 
-			if err == nil {
+			if getErr() == nil {
 				// Publish an event indicating we created a worker.
-				workerCreatedErr = f.Events.WorkerCreated.Publish(FuzzerWorkerCreatedEvent{Worker: worker})
-				if err == nil && workerCreatedErr != nil {
-					err = workerCreatedErr
-				}
+				recordErr(f.Events.WorkerCreated.Publish(FuzzerWorkerCreatedEvent{Worker: worker}))
 			}
 
 			// Run the worker and check if we received a cancelled signal, or we encountered an error.
-			if err == nil {
+			if getErr() == nil {
 				ctxCancelled, workerErr := worker.run(baseTestChain)
-				if workerErr != nil {
-					err = workerErr
-				}
+				recordErr(workerErr)
 
 				// If we received a cancelled signal, signal our exit from the working loop.
-				if working && ctxCancelled {
+				if ctxCancelled {
+					stateLock.Lock()
 					working = false
+					stateLock.Unlock()
 				}
 			}
 
@@ -1016,10 +1039,7 @@ func (f *Fuzzer) spawnWorkersLoop(baseTestChain *chain.TestChain) error {
 			availableWorkerIndexedLock.Unlock()
 
 			// Publish an event indicating we destroyed a worker.
-			workerDestroyedErr := f.Events.WorkerDestroyed.Publish(FuzzerWorkerDestroyedEvent{Worker: worker})
-			if err == nil && workerDestroyedErr != nil {
-				err = workerDestroyedErr
-			}
+			recordErr(f.Events.WorkerDestroyed.Publish(FuzzerWorkerDestroyedEvent{Worker: worker}))
 
 			// Unblock our channel by freeing our capacity of another item, making way for another worker.
 			<-threadReserveChannel
@@ -1027,26 +1047,13 @@ func (f *Fuzzer) spawnWorkersLoop(baseTestChain *chain.TestChain) error {
 	}
 
 	// Explicitly call cancel on our emergency context to ensure all threads exit if we encountered an error.
-	if err != nil {
+	if getErr() != nil {
 		f.Terminate()
 	}
 
-	// Wait for every worker to be freed, so we don't have a race condition when reporting the order
-	// of events to our test provider.
-	for {
-		// Obtain the count of free workers.
-		availableWorkerIndexedLock.Lock()
-		freeWorkers := len(availableWorkerSlotQueue)
-		availableWorkerIndexedLock.Unlock()
-
-		// We keep waiting until every worker is free
-		if freeWorkers == len(f.workers) {
-			break
-		} else {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	return err
+	// Wait for all worker goroutines to finish cleanup and error reporting before returning.
+	wg.Wait()
+	return getErr()
 }
 
 // Start begins a fuzzing operation on the provided project configuration. This operation will not return until an error
@@ -1077,8 +1084,8 @@ func (f *Fuzzer) Start() error {
 
 	// Initialize our test cases and providers
 	f.testCasesLock.Lock()
-	f.testCases = make([]TestCase, 0)
-	f.testCasesFinished = make(map[string]TestCase)
+	f.testCases = make([]testcases.TestCase, 0)
+	f.testCasesFinished = make(map[string]testcases.TestCase)
 	f.testCasesLock.Unlock()
 
 	// Create our test chain
@@ -1392,11 +1399,11 @@ func (f *Fuzzer) printMetricsLoop() {
 // printExitingResults prints the TestCase results prior to the fuzzer exiting.
 func (f *Fuzzer) printExitingResults() {
 	// Define the order our test cases should be sorted by when considering status.
-	testCaseDisplayOrder := map[TestCaseStatus]int{
-		TestCaseStatusNotStarted: 0,
-		TestCaseStatusPassed:     1,
-		TestCaseStatusFailed:     2,
-		TestCaseStatusRunning:    3,
+	testCaseDisplayOrder := map[testcases.TestCaseStatus]int{
+		testcases.TestCaseStatusNotStarted: 0,
+		testcases.TestCaseStatusPassed:     1,
+		testcases.TestCaseStatusFailed:     2,
+		testcases.TestCaseStatusRunning:    3,
 	}
 
 	// Sort the test cases by status and then ID.
@@ -1424,9 +1431,9 @@ func (f *Fuzzer) printExitingResults() {
 		f.logger.Info(testCase.LogMessage().ColorString())
 
 		// Tally our pass/fail count.
-		if testCase.Status() == TestCaseStatusPassed {
+		if testCase.Status() == testcases.TestCaseStatusPassed {
 			testCountPassed++
-		} else if testCase.Status() == TestCaseStatusFailed {
+		} else if testCase.Status() == testcases.TestCaseStatusFailed {
 			testCountFailed++
 		}
 	}

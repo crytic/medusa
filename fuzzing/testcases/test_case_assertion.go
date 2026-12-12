@@ -1,4 +1,4 @@
-package fuzzing
+package testcases
 
 import (
 	"fmt"
@@ -12,7 +12,7 @@ import (
 	fuzzerTypes "github.com/crytic/medusa/fuzzing/contracts"
 )
 
-// AssertionTestCase describes a test being run by a AssertionTestCaseProvider.
+// AssertionTestCase describes a test being run by an AssertionTestCaseProvider.
 type AssertionTestCase struct {
 	// status describes the status of the test case
 	status TestCaseStatus
@@ -24,15 +24,34 @@ type AssertionTestCase struct {
 	callSequence *calls.CallSequence
 }
 
+// NewAssertionTestCase creates a new AssertionTestCase with the given initial status, target contract, and method.
+func NewAssertionTestCase(status TestCaseStatus, targetContract *fuzzerTypes.Contract, targetMethod abi.Method) *AssertionTestCase {
+	return &AssertionTestCase{
+		status:         status,
+		targetContract: targetContract,
+		targetMethod:   targetMethod,
+	}
+}
+
 // Status describes the TestCaseStatus used to define the current state of the test.
 func (t *AssertionTestCase) Status() TestCaseStatus {
 	return t.status
+}
+
+// SetStatus updates the current status of the assertion test case.
+func (t *AssertionTestCase) SetStatus(status TestCaseStatus) {
+	t.status = status
 }
 
 // CallSequence describes the types.CallSequence of calls sent to the EVM which resulted in this TestCase result.
 // This should be nil if the result is not related to the CallSequence.
 func (t *AssertionTestCase) CallSequence() *calls.CallSequence {
 	return t.callSequence
+}
+
+// SetCallSequence sets the call sequence associated with this assertion test case.
+func (t *AssertionTestCase) SetCallSequence(callSequence *calls.CallSequence) {
+	t.callSequence = callSequence
 }
 
 // Name describes the name of the test case.

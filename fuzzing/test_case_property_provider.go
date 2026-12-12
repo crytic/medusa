@@ -11,6 +11,7 @@ import (
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/crytic/medusa/fuzzing/contracts"
 	"github.com/crytic/medusa/fuzzing/executiontracer"
+	"github.com/crytic/medusa/fuzzing/testcases"
 )
 
 // PropertyTestCaseProvider is a provider for on-chain property tests.
@@ -23,7 +24,7 @@ type PropertyTestCaseProvider struct {
 	fuzzer *Fuzzer
 
 	// testCases is a map of contract-method IDs to property test cases.
-	testCases map[contracts.ContractMethodID]*PropertyTestCase
+	testCases map[contracts.ContractMethodID]*testcases.PropertyTestCase
 
 	// testCasesLock is used for thread-synchronization when updating testCases
 	testCasesLock sync.Mutex
@@ -127,7 +128,7 @@ func (t *PropertyTestCaseProvider) checkPropertyTestFailed(worker *FuzzerWorker,
 // in a "not started" state for every property test method discovered in the contract definitions known to the Fuzzer.
 func (t *PropertyTestCaseProvider) onFuzzerStarting(event FuzzerStartingEvent) error {
 	// Reset our state
-	t.testCases = make(map[contracts.ContractMethodID]*PropertyTestCase)
+	t.testCases = make(map[contracts.ContractMethodID]*testcases.PropertyTestCase)
 	t.workerStates = make([]propertyTestCaseProviderWorkerState, t.fuzzer.Config().Fuzzing.Workers)
 
 	// Create a test case for every property test method.
@@ -143,12 +144,7 @@ func (t *PropertyTestCaseProvider) onFuzzerStarting(event FuzzerStartingEvent) e
 			method := method
 
 			// Create our property test case
-			propertyTestCase := &PropertyTestCase{
-				status:         TestCaseStatusNotStarted,
-				targetContract: contract,
-				targetMethod:   method,
-				callSequence:   nil,
-			}
+			propertyTestCase := testcases.NewPropertyTestCase(testcases.TestCaseStatusNotStarted, contract, method)
 
 			// Add to our test cases and register them with the fuzzer
 			methodId := contracts.GetContractMethodID(contract, &method)
@@ -168,8 +164,8 @@ func (t *PropertyTestCaseProvider) onFuzzerStopping(event FuzzerStoppingEvent) e
 
 	// Loop through each test case and set any tests with a running status to a passed status.
 	for _, testCase := range t.testCases {
-		if testCase.status == TestCaseStatusRunning {
-			testCase.status = TestCaseStatusPassed
+		if testCase.Status() == testcases.TestCaseStatusRunning {
+			testCase.SetStatus(testcases.TestCaseStatusPassed)
 		}
 	}
 	return nil
@@ -212,10 +208,10 @@ func (t *PropertyTestCaseProvider) onWorkerDeployedContractAdded(event FuzzerWor
 		t.testCasesLock.Unlock()
 
 		if propertyTestCaseExists {
-			if propertyTestCase.Status() == TestCaseStatusNotStarted {
-				propertyTestCase.status = TestCaseStatusRunning
+			if propertyTestCase.Status() == testcases.TestCaseStatusNotStarted {
+				propertyTestCase.SetStatus(testcases.TestCaseStatusRunning)
 			}
-			if propertyTestCase.Status() != TestCaseStatusFailed {
+			if propertyTestCase.Status() != testcases.TestCaseStatusFailed {
 				// Create our property test method reference.
 				workerState := &t.workerStates[event.Worker.WorkerIndex()]
 				workerState.propertyTestMethodsLock.Lock()
@@ -281,7 +277,7 @@ func (t *PropertyTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorker
 		t.testCasesLock.Unlock()
 
 		// If the test case already failed, skip it
-		if testCase.Status() == TestCaseStatusFailed {
+		if testCase.Status() == testcases.TestCaseStatusFailed {
 			continue
 		}
 
@@ -332,9 +328,9 @@ func (t *PropertyTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorker
 					}
 
 					// Update our test state and report it finalized.
-					testCase.status = TestCaseStatusFailed
-					testCase.callSequence = &shrunkenCallSequence
-					testCase.propertyTestTrace = executionTrace
+					testCase.SetStatus(testcases.TestCaseStatusFailed)
+					testCase.SetCallSequence(&shrunkenCallSequence)
+					testCase.SetTrace(executionTrace)
 					worker.workerMetrics().failedSequences.Add(worker.workerMetrics().failedSequences, big.NewInt(1))
 					worker.Fuzzer().ReportTestCaseFinished(testCase)
 					return nil

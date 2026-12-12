@@ -9,6 +9,7 @@ import (
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/crytic/medusa/fuzzing/contracts"
+	"github.com/crytic/medusa/fuzzing/testcases"
 )
 
 // AssertionTestCaseProvider is an AssertionTestCase provider which spawns test cases for every contract method and
@@ -19,7 +20,7 @@ type AssertionTestCaseProvider struct {
 	fuzzer *Fuzzer
 
 	// testCases is a map of contract-method IDs to assertion test cases.GetContractMethodID
-	testCases map[contracts.ContractMethodID]*AssertionTestCase
+	testCases map[contracts.ContractMethodID]*testcases.AssertionTestCase
 
 	// testCasesLock is used for thread-synchronization when updating testCases
 	testCasesLock sync.Mutex
@@ -77,7 +78,7 @@ func (t *AssertionTestCaseProvider) checkAssertionFailures(callSequence calls.Ca
 // in a "not started" state for every method to test discovered in the contract definitions known to the Fuzzer.
 func (t *AssertionTestCaseProvider) onFuzzerStarting(event FuzzerStartingEvent) error {
 	// Reset our state
-	t.testCases = make(map[contracts.ContractMethodID]*AssertionTestCase)
+	t.testCases = make(map[contracts.ContractMethodID]*testcases.AssertionTestCase)
 
 	// Create a test case for every test method.
 	for _, contract := range t.fuzzer.ContractDefinitions() {
@@ -92,12 +93,7 @@ func (t *AssertionTestCaseProvider) onFuzzerStarting(event FuzzerStartingEvent) 
 			method := method
 
 			// Create our test case
-			testCase := &AssertionTestCase{
-				status:         TestCaseStatusNotStarted,
-				targetContract: contract,
-				targetMethod:   method,
-				callSequence:   nil,
-			}
+			testCase := testcases.NewAssertionTestCase(testcases.TestCaseStatusNotStarted, contract, method)
 
 			// Add to our test cases and register them with the fuzzer
 			methodId := contracts.GetContractMethodID(contract, &method)
@@ -114,8 +110,8 @@ func (t *AssertionTestCaseProvider) onFuzzerStarting(event FuzzerStartingEvent) 
 func (t *AssertionTestCaseProvider) onFuzzerStopping(event FuzzerStoppingEvent) error {
 	// Loop through each test case and set any tests with a running status to a passed status.
 	for _, testCase := range t.testCases {
-		if testCase.status == TestCaseStatusRunning {
-			testCase.status = TestCaseStatusPassed
+		if testCase.Status() == testcases.TestCaseStatusRunning {
+			testCase.SetStatus(testcases.TestCaseStatusPassed)
 		}
 	}
 	return nil
@@ -149,8 +145,8 @@ func (t *AssertionTestCaseProvider) onWorkerDeployedContractAdded(event FuzzerWo
 		t.testCasesLock.Lock()
 		testCase, testCaseExists := t.testCases[methodId]
 		t.testCasesLock.Unlock()
-		if testCaseExists && testCase.Status() == TestCaseStatusNotStarted {
-			testCase.status = TestCaseStatusRunning
+		if testCaseExists && testCase.Status() == testcases.TestCaseStatusNotStarted {
+			testCase.SetStatus(testcases.TestCaseStatusRunning)
 		}
 	}
 	return nil
@@ -181,7 +177,7 @@ func (t *AssertionTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorke
 	}
 
 	// If the test case already failed, skip it
-	if testCase.Status() == TestCaseStatusFailed {
+	if testCase.Status() == testcases.TestCaseStatusFailed {
 		return shrinkRequests, nil
 	}
 
@@ -212,8 +208,8 @@ func (t *AssertionTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorke
 				}
 
 				// Update our test state and report it finalized.
-				testCase.status = TestCaseStatusFailed
-				testCase.callSequence = &shrunkenCallSequence
+				testCase.SetStatus(testcases.TestCaseStatusFailed)
+				testCase.SetCallSequence(&shrunkenCallSequence)
 				worker.workerMetrics().failedSequences.Add(worker.workerMetrics().failedSequences, big.NewInt(1))
 				worker.Fuzzer().ReportTestCaseFinished(testCase)
 				return nil

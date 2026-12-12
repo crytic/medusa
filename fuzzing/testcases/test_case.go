@@ -1,4 +1,4 @@
-package fuzzing
+package testcases
 
 import (
 	"github.com/crytic/medusa/fuzzing/calls"
