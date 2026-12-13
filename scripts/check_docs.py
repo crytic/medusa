@@ -94,10 +94,9 @@ class DocChecker:
 
         doc_content = doc_path.read_text()
 
-        for flag in flags:
-            # Check if flag appears in documentation
-            # Look for patterns like: --flag-name or `--flag-name`
-            if f"--{flag}" not in doc_content and f"`{flag}`" not in doc_content:
+        for flag in sorted(flags):
+            long_flag = rf"--{re.escape(flag)}(?![\w-])"
+            if not re.search(long_flag, doc_content) and f"`{flag}`" not in doc_content:
                 self.errors.append(
                     f"CLI flag '--{flag}' for '{command}' command not documented in {doc_file}"
                 )
