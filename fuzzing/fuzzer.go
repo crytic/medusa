@@ -81,6 +81,9 @@ type Fuzzer struct {
 	workers []*FuzzerWorker
 	// metrics represents the metrics for the fuzzing campaign.
 	metrics *FuzzerMetrics
+	// metricsLock keeps metrics and metricsCoverage associated with the same campaign.
+	metricsLock     sync.RWMutex
+	metricsCoverage *coverage.CoverageMaps
 	// corpus stores a list of transaction sequences that can be used for coverage-guided fuzzing
 	corpus *corpus.Corpus
 
@@ -1072,8 +1075,11 @@ func (f *Fuzzer) Start() error {
 	// Start the revert reporter
 	f.revertReporter.Start(f.ctx)
 
-	// Initialize our metrics and valueGenerator.
+	// Publish counters for the new campaign before setting up the chain or corpus.
+	f.metricsLock.Lock()
 	f.metrics = newFuzzerMetrics(f.config.Fuzzing.Workers, f.revertReporter.RevertMetricsCh)
+	f.metricsCoverage = nil
+	f.metricsLock.Unlock()
 
 	// Initialize our test cases and providers
 	f.testCasesLock.Lock()
@@ -1113,13 +1119,26 @@ func (f *Fuzzer) Start() error {
 		f.logger.Error("Failed to initialize the corpus", err)
 		return err
 	}
+	if f.config.Fuzzing.CoverageEnabled {
+		f.metricsLock.Lock()
+		f.metricsCoverage = f.corpus.CoverageMaps()
+		f.metricsLock.Unlock()
+	}
+
+	// Stop both monitors before returning, including when a starting event fails.
+	monitorCtx, cancelMonitors := context.WithCancel(f.ctx)
+	var monitors sync.WaitGroup
+	defer func() {
+		cancelMonitors()
+		monitors.Wait()
+	}()
 
 	// Log that we will initialize corpus if there are any call sequences or test results
 	if totalCallSequences, testResults := f.corpus.CallSequenceEntryCount(); totalCallSequences > 0 || testResults > 0 {
 		f.logger.Info("Initializing corpus...")
 
 		// Monitor corpus initialization
-		go f.monitorCorpusInitialization()
+		monitors.Go(func() { f.monitorCorpusInitialization(monitorCtx) })
 	}
 
 	// Start the corpus pruner.
@@ -1133,7 +1152,7 @@ func (f *Fuzzer) Start() error {
 	f.logger.Info("Fuzzing with ", colors.Bold, f.config.Fuzzing.Workers, colors.Reset, " workers")
 
 	// Start our printing loop now that we're about to begin fuzzing.
-	go f.printMetricsLoop()
+	monitors.Go(func() { f.printMetricsLoop(monitorCtx) })
 
 	// Publish a fuzzer starting event.
 	err = f.Events.FuzzerStarting.Publish(FuzzerStartingEvent{Fuzzer: f})
@@ -1266,7 +1285,7 @@ func (f *Fuzzer) Terminate() {
 
 // monitorCorpusInitialization monitors the corpus initialization process and logs the corpus health when it is complete.
 // This goroutine is short-lived and exits when the corpus is initialized.
-func (f *Fuzzer) monitorCorpusInitialization() {
+func (f *Fuzzer) monitorCorpusInitialization(ctx context.Context) {
 	// There is nothing to do if there are no corpus elements or unexecuted call sequences
 	totalSequences, totalTestResults := f.corpus.CallSequenceEntryCount()
 	if !f.corpus.InitializingCorpus() || totalSequences == 0 || totalTestResults == 0 {
@@ -1275,10 +1294,14 @@ func (f *Fuzzer) monitorCorpusInitialization() {
 
 	// Capture an approximate start time
 	startTime := time.Now()
-	for !utils.CheckContextDone(f.ctx) && !utils.CheckContextDone(f.emergencyCtx) {
+	for !utils.CheckContextDone(ctx) && !utils.CheckContextDone(f.emergencyCtx) {
 		// Go to sleep if corpus is still initializing
 		if f.corpus.InitializingCorpus() {
-			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
 			continue
 		}
 
@@ -1304,7 +1327,7 @@ func (f *Fuzzer) monitorCorpusInitialization() {
 }
 
 // printMetricsLoop prints metrics to the console in a loop until ctx signals a stopped operation.
-func (f *Fuzzer) printMetricsLoop() {
+func (f *Fuzzer) printMetricsLoop(ctx context.Context) {
 	// Define our start time
 	startTime := time.Now()
 
@@ -1315,7 +1338,7 @@ func (f *Fuzzer) printMetricsLoop() {
 	lastGasUsed := big.NewInt(0)
 
 	lastPrintedTime := time.Time{}
-	for !utils.CheckContextDone(f.ctx) {
+	for !utils.CheckContextDone(ctx) {
 		// Obtain our metrics
 		callsTested := f.metrics.CallsTested()
 		sequencesTested := f.metrics.SequencesTested()
@@ -1385,7 +1408,11 @@ func (f *Fuzzer) printMetricsLoop() {
 		}
 
 		// Sleep some time between print iterations
-		time.Sleep(time.Second * 3)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
 	}
 }
 
