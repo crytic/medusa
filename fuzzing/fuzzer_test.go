@@ -1413,3 +1413,101 @@ func TestExternalProject(t *testing.T) {
 		},
 	})
 }
+
+// TestWorkerValueSetSharedWithGenerator ensures that the value set populated by a worker remains the one its value
+// generator uses, and that values learned while testing a call sequence are discarded before the next one.
+func TestWorkerValueSetSharedWithGenerator(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/value_generation/return_values.sol",
+		configUpdates: func(config *config.ProjectConfig) {
+			config.Fuzzing.TargetContracts = []string{"TestContract"}
+			config.Fuzzing.Workers = 1
+			config.Fuzzing.TestLimit = 500
+			config.Slither.UseSlither = false
+		},
+		method: func(f *fuzzerTestContext) {
+			// Capture the value set which is provided to the value generator.
+			var generatorValueSet *valuegeneration.ValueSet
+			newGeneratorConfig := f.fuzzer.Hooks.NewCallSequenceGeneratorConfigFunc
+			f.fuzzer.Hooks.NewCallSequenceGeneratorConfigFunc = func(fuzzer *Fuzzer, valueSet *valuegeneration.ValueSet, randomProvider *rand.Rand) (*CallSequenceGeneratorConfig, error) {
+				generatorValueSet = valueSet
+				return newGeneratorConfig(fuzzer, valueSet, randomProvider)
+			}
+
+			// Verify the state of the value set around each call sequence.
+			sequencesTested := 0
+			f.fuzzer.Events.WorkerCreated.Subscribe(func(event FuzzerWorkerCreatedEvent) error {
+				var originalIntegerCount int
+				event.Worker.Events.CallSequenceTesting.Subscribe(func(event FuzzerWorkerCallSequenceTestingEvent) error {
+					originalIntegerCount = len(generatorValueSet.Integers())
+					return nil
+				})
+				event.Worker.Events.CallSequenceTested.Subscribe(func(event FuzzerWorkerCallSequenceTestedEvent) error {
+					sequencesTested++
+					assert.Same(t, generatorValueSet, event.Worker.ValueSet())
+					assert.Len(t, generatorValueSet.Integers(), originalIntegerCount)
+					return nil
+				})
+				return nil
+			})
+
+			// Start the fuzzer
+			err := f.fuzzer.Start()
+			assert.NoError(t, err)
+			assert.Greater(t, sequencesTested, 1)
+		},
+	})
+}
+
+// TestInvalidCorpusSequenceChainReverted ensures that a corpus call sequence which fails part way through being
+// replayed does not leave its earlier calls applied to the worker's chain.
+func TestInvalidCorpusSequenceChainReverted(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/value_generation/return_values.sol",
+		configUpdates: func(config *config.ProjectConfig) {
+			config.Fuzzing.TargetContracts = []string{"TestContract"}
+			config.Fuzzing.CorpusDirectory = "corpus"
+			config.Fuzzing.Workers = 1
+			config.Fuzzing.TestLimit = 500
+			config.Slither.UseSlither = false
+		},
+		method: func(f *fuzzerTestContext) {
+			// Start the fuzzer to populate the corpus.
+			err := f.fuzzer.Start()
+			assert.NoError(t, err)
+			assertCorpusCallSequencesCollected(f, true)
+
+			// Append a call to an address with no contract to each call sequence, so only the end of it is invalid.
+			to := common.HexToAddress("0xdead")
+			invalidCall := calls.NewCallMessage(f.fuzzer.senders[0], &to, 0, big.NewInt(0), 0, big.NewInt(0), big.NewInt(0), big.NewInt(0), nil)
+			invalidElement, err := json.Marshal(calls.NewCallSequenceElement(nil, invalidCall, 0, 0))
+			assert.NoError(t, err)
+			corpusFiles, err := filepath.Glob(filepath.Join("corpus", "call_sequences", "*.json"))
+			assert.NoError(t, err)
+			for _, corpusFile := range corpusFiles {
+				b, err := os.ReadFile(corpusFile)
+				assert.NoError(t, err)
+				var elements []json.RawMessage
+				assert.NoError(t, json.Unmarshal(b, &elements))
+				b, err = json.Marshal(append(elements, invalidElement))
+				assert.NoError(t, err)
+				assert.NoError(t, os.WriteFile(corpusFile, b, 0644))
+			}
+
+			// Verify the chain is reset after each call sequence.
+			f.fuzzer.Events.WorkerCreated.Subscribe(func(event FuzzerWorkerCreatedEvent) error {
+				event.Worker.Events.CallSequenceTested.Subscribe(func(event FuzzerWorkerCallSequenceTestedEvent) error {
+					assert.Nil(t, event.Worker.Chain().PendingBlock())
+					assert.EqualValues(t, event.Worker.testingBaseBlockIndex, len(event.Worker.Chain().CommittedBlocks()))
+					return nil
+				})
+				return nil
+			})
+
+			// Start the fuzzer again to replay the corpus.
+			err = f.fuzzer.Start()
+			assert.NoError(t, err)
+			assert.Zero(t, f.fuzzer.corpus.ValidCallSequences())
+		},
+	})
+}
