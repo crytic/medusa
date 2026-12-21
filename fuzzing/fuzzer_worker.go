@@ -330,8 +330,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 	// After testing the sequence, we'll want to rollback changes to reset our testing state.
 	var err error
 	defer func() {
-		// Reset the value set back to the original
-		fw.valueSet = originalValueSet
+		// Reset the value set back to the original. This is done in place, as the value generator and shrinking value
+		// mutator hold a reference to the same value set.
+		*fw.valueSet = *originalValueSet
 		if err == nil {
 			err = fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex)
 		}
@@ -418,7 +419,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		// If a corpus element fails to execute, log it (in debug mode) and exit the function early
 		if !isNewSequence {
 			fw.fuzzer.logger.Debug("[Worker ", fw.workerIndex, "] corpus element has been disabled due to an error:", err)
-			return nil, nil
+
+			// Calls prior to the invalid one were executed, so revert them before testing the next sequence.
+			return nil, fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex)
 		}
 		return nil, err
 	}
