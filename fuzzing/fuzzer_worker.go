@@ -468,8 +468,14 @@ func (fw *FuzzerWorker) testShrunkenCallSequence(possibleShrunkSequence calls.Ca
 			return nil, nil
 		}
 
-		possibleShrunkSequence[currentIndex].Call.FillFromTestChainProperties(fw.chain)
-		return possibleShrunkSequence[currentIndex], nil
+		// Execute a copy of the element and its call, as this updates the nonce and execution results. The originals may
+		// be shared with the most optimized sequence so far, which must not be changed by a failed shrink attempt.
+		element := *possibleShrunkSequence[currentIndex]
+		call := *element.Call
+		call.FillFromTestChainProperties(fw.chain)
+		element.Call = &call
+		possibleShrunkSequence[currentIndex] = &element
+		return &element, nil
 	}
 
 	// Our "post-execution check" method will check coverage and call all testing functions. If one returns a
