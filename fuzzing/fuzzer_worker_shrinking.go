@@ -11,13 +11,9 @@ import (
 // removeReverts removes all reverted transactions (except the last). Uses existing
 // execution results attached to CallSequenceElement (no re-execution needed).
 //
-// This function processes all transactions except the last one. Reverted transactions
-// are simply removed without preserving their delays, as they don't change contract
-// state. Note: This means timing-related bugs (that depend on specific block numbers
-// or timestamps) may not be properly shrunk if reverted transactions were needed to
-// advance time. A future enhancement would be to implement NoCall transactions that
-// preserve timing without executing contract code, which would improve shrinking for
-// time-dependent bugs.
+// This function processes all transactions except the last one. The delays of a reverted transaction
+// are added to the next transaction which is kept, so that each remaining transaction still executes at
+// the same block number and timestamp.
 //
 // The last transaction is always kept, even if it reverted, as it may be the failing
 // transaction that triggered shrinking.
@@ -30,26 +26,40 @@ func removeReverts(sequence calls.CallSequence) calls.CallSequence {
 
 	result := make(calls.CallSequence, 0, len(sequence))
 
-	// Process all-but-last transactions
-	for i := 0; i < len(sequence)-1; i++ {
-		element := sequence[i]
-
-		// Check if this transaction reverted using existing execution results
-		reverted := false
-		if element.ChainReference != nil {
-			msgResult := element.ChainReference.MessageResults()
-			reverted = msgResult.ExecutionResult.Err != nil
+	// Track the delays of removed transactions until they are added to the next transaction we keep.
+	var removedNumberDelay, removedTimestampDelay uint64
+	for i, element := range sequence {
+		// Determine the delays which execution applies for this transaction. The first one always starts a new block.
+		// Others with no block number delay join the previous block, so their timestamp delay is not used. A new block
+		// advances the timestamp by at least one, and the block number by no more than the timestamp.
+		numberDelay, timestampDelay := element.BlockNumberDelay, element.BlockTimestampDelay
+		if i == 0 {
+			numberDelay = max(numberDelay, 1)
+		}
+		if numberDelay == 0 {
+			timestampDelay = 0
+		} else {
+			timestampDelay = max(timestampDelay, 1)
+			numberDelay = min(numberDelay, timestampDelay)
 		}
 
-		if !reverted {
-			// Transaction succeeded - keep it
-			result = append(result, element)
+		// Check if this transaction reverted using existing execution results. The last transaction is always kept.
+		if i < len(sequence)-1 && element.ChainReference != nil && element.ChainReference.MessageResults().ExecutionResult.Err != nil {
+			removedNumberDelay += numberDelay
+			removedTimestampDelay += timestampDelay
+			continue
 		}
-		// If reverted, simply skip it (don't preserve delays)
+
+		// Add any removed delays to a copy of the element, as the original is shared with the provided sequence.
+		if removedNumberDelay != 0 {
+			delayed := *element
+			delayed.BlockNumberDelay = removedNumberDelay + numberDelay
+			delayed.BlockTimestampDelay = removedTimestampDelay + timestampDelay
+			element = &delayed
+			removedNumberDelay, removedTimestampDelay = 0, 0
+		}
+		result = append(result, element)
 	}
-
-	// Always keep last transaction
-	result = append(result, sequence[len(sequence)-1])
 
 	return result
 }
