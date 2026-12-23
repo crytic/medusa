@@ -191,7 +191,7 @@ medusa fuzz --log-level debug
 
 ### `--rpc-url`
 
-The `--rpc-url` flag enables fork mode and sets the RPC endpoint URL to fetch contracts from. When provided, medusa will fork the blockchain state from the specified network (equivalent to [`chainConfig.forkConfig.rpcUrl`](../project_configuration/chain_config.md#rpcurl)).
+The `--rpc-url` flag enables fork mode and sets the RPC endpoint URL to fetch contracts from. When provided, medusa will fork the blockchain state from the specified network (equivalent to setting [`chainConfig.forkConfig.forkModeEnabled`](../project_configuration/chain_config.md#forkmodeenabled) to `true` and [`chainConfig.forkConfig.rpcUrl`](../project_configuration/chain_config.md#rpcurl) to the given URL; both override the configuration file). See [On-Chain Fuzzing](../testing/on_chain_fuzzing.md) for the full workflow, including why an API key embedded in the URL should not be committed to version control.
 
 ```shell
 # Fork from Ethereum mainnet
@@ -200,7 +200,7 @@ medusa fuzz --rpc-url https://eth-mainnet.g.alchemy.com/v2/YOUR-API-KEY
 
 ### `--rpc-block`
 
-The `--rpc-block` flag sets the block number to use when fetching contracts over RPC in fork mode (equivalent to [`chainConfig.forkConfig.rpcBlock`](../project_configuration/chain_config.md#rpcblock)). Must be used together with `--rpc-url`.
+The `--rpc-block` flag sets the block number to use when fetching contracts over RPC in fork mode (equivalent to [`chainConfig.forkConfig.rpcBlock`](../project_configuration/chain_config.md#rpcblock), and overrides the configuration file). It does not enable fork mode by itself, so use it together with `--rpc-url` or with fork mode enabled in `medusa.json`. If neither the flag nor the configuration file sets a block, `rpcBlock` defaults to `1`, which forks near-genesis state — always set it explicitly.
 
 ```shell
 # Fork from a specific block
