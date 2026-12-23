@@ -229,6 +229,33 @@ func TestAssertionsAndProperties(t *testing.T) {
 	})
 }
 
+// TestShrinkingSingleCall ensures the inputs of a call sequence are shrunk if it only has one call.
+func TestShrinkingSingleCall(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/assertions/assert_large_inputs.sol",
+		configUpdates: func(config *config.ProjectConfig) {
+			config.Fuzzing.TargetContracts = []string{"TestContract"}
+			config.Fuzzing.Testing.PropertyTesting.Enabled = false
+			config.Fuzzing.Testing.OptimizationTesting.Enabled = false
+			config.Slither.UseSlither = false
+		},
+		method: func(f *fuzzerTestContext) {
+			// Start the fuzzer
+			err := f.fuzzer.Start()
+			assert.NoError(t, err)
+
+			// The assertion fails for any inputs over 1000, while unshrunk inputs are usually close to 2^256.
+			failedTests := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+			require.Len(t, failedTests, 1)
+			callSequence := *failedTests[0].CallSequence()
+			require.Len(t, callSequence, 1)
+			for _, input := range callSequence[0].Call.DataAbiValues.InputValues {
+				assert.Less(t, input.(*big.Int).BitLen(), 32)
+			}
+		},
+	})
+}
+
 // TestOptimizationMode runs a test to ensure that optimization mode works as expected
 func TestOptimizationMode(t *testing.T) {
 	filePaths := []string{
