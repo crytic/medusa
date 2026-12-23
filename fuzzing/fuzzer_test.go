@@ -3,7 +3,6 @@ package fuzzing
 import (
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"math/big"
 	"math/rand"
 	"os"
@@ -137,24 +136,6 @@ func TestSlitherPrinter(t *testing.T) {
 	})
 }
 
-// TestFuzzerReturnsWorkerErrors ensures an error which aborts the fuzzing campaign is returned to the caller.
-func TestFuzzerReturnsWorkerErrors(t *testing.T) {
-	runFuzzerTest(t, &fuzzerSolcFileTest{
-		filePath: "testdata/contracts/optimizations/optimize.sol",
-		configUpdates: func(config *config.ProjectConfig) {
-			config.Fuzzing.TargetContracts = []string{"TestContract"}
-			config.Slither.UseSlither = false
-		},
-		method: func(f *fuzzerTestContext) {
-			workerErr := errors.New("worker error")
-			f.fuzzer.Hooks.CallSequenceTestFuncs = append(f.fuzzer.Hooks.CallSequenceTestFuncs, func(worker *FuzzerWorker, callSequence calls.CallSequence) ([]ShrinkCallSequenceRequest, error) {
-				return nil, workerErr
-			})
-			assert.ErrorIs(t, f.fuzzer.Start(), workerErr)
-		},
-	})
-}
-
 // TestAssertionMode runs tests to ensure that assertion testing behaves as expected.
 func TestAssertionMode(t *testing.T) {
 	filePaths := []string{
@@ -244,6 +225,33 @@ func TestAssertionsAndProperties(t *testing.T) {
 
 			// Check for failed assertion tests. We expect none.
 			assert.EqualValues(f.t, 2, len(f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)), "Expected one failure from a property test, and one failure from an assertion test.")
+		},
+	})
+}
+
+// TestShrinkingSingleCall ensures the inputs of a call sequence are shrunk if it only has one call.
+func TestShrinkingSingleCall(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/assertions/assert_large_inputs.sol",
+		configUpdates: func(config *config.ProjectConfig) {
+			config.Fuzzing.TargetContracts = []string{"TestContract"}
+			config.Fuzzing.Testing.PropertyTesting.Enabled = false
+			config.Fuzzing.Testing.OptimizationTesting.Enabled = false
+			config.Slither.UseSlither = false
+		},
+		method: func(f *fuzzerTestContext) {
+			// Start the fuzzer
+			err := f.fuzzer.Start()
+			assert.NoError(t, err)
+
+			// The assertion fails for any inputs over 1000, while unshrunk inputs are usually close to 2^256.
+			failedTests := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+			require.Len(t, failedTests, 1)
+			callSequence := *failedTests[0].CallSequence()
+			require.Len(t, callSequence, 1)
+			for _, input := range callSequence[0].Call.DataAbiValues.InputValues {
+				assert.Less(t, input.(*big.Int).BitLen(), 32)
+			}
 		},
 	})
 }

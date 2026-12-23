@@ -549,13 +549,10 @@ func (fw *FuzzerWorker) shrinkCallSequence(shrinkRequest ShrinkCallSequenceReque
 			break
 		}
 
-		// Step 3: Try one random shrinking strategy (50/50 choice)
+		// Step 3: Try one random shrinking strategy (50/50 choice, unless there is only one transaction left)
 		var shrunkSequence calls.CallSequence
-		if fw.randomProvider.Float32() < 0.5 {
+		if len(cleaned) > 1 && fw.randomProvider.Float32() < 0.5 {
 			// Strategy A: Remove one random transaction
-			if len(cleaned) <= 1 {
-				break // Can't remove anymore
-			}
 			shrunkSequence = shortenSequence(cleaned, fw.randomProvider)
 		} else {
 			// Strategy B: Shrink all transactions (for each tx, pick one random aspect to shrink)
