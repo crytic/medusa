@@ -3,6 +3,7 @@ package fuzzing
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"math/rand"
 	"os"
@@ -132,6 +133,24 @@ func TestSlitherPrinter(t *testing.T) {
 			for _, str := range expectedStrings {
 				assert.True(t, f.fuzzer.baseValueSet.ContainsString(str))
 			}
+		},
+	})
+}
+
+// TestFuzzerReturnsWorkerErrors ensures an error which aborts the fuzzing campaign is returned to the caller.
+func TestFuzzerReturnsWorkerErrors(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/optimizations/optimize.sol",
+		configUpdates: func(config *config.ProjectConfig) {
+			config.Fuzzing.TargetContracts = []string{"TestContract"}
+			config.Slither.UseSlither = false
+		},
+		method: func(f *fuzzerTestContext) {
+			workerErr := errors.New("worker error")
+			f.fuzzer.Hooks.CallSequenceTestFuncs = append(f.fuzzer.Hooks.CallSequenceTestFuncs, func(worker *FuzzerWorker, callSequence calls.CallSequence) ([]ShrinkCallSequenceRequest, error) {
+				return nil, workerErr
+			})
+			assert.ErrorIs(t, f.fuzzer.Start(), workerErr)
 		},
 	})
 }

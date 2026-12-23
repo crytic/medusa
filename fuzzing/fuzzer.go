@@ -1230,9 +1230,12 @@ func (f *Fuzzer) Start() error {
 	}
 
 	// Generate the revert metrics artifacts
-	err = f.revertReporter.BuildArtifacts()
-	if err != nil {
-		f.logger.Error("Failed to write reversion metrics to disk", err)
+	revertReporterErr := f.revertReporter.BuildArtifacts()
+	if revertReporterErr != nil {
+		f.logger.Error("Failed to write reversion metrics to disk", revertReporterErr)
+	}
+	if err == nil {
+		err = revertReporterErr
 	}
 
 	// Return any encountered error.
