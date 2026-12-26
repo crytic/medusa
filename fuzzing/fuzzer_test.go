@@ -261,6 +261,32 @@ func TestOptimizationMode(t *testing.T) {
 	}
 }
 
+// TestOptimizationReportedValue ensures the value reported for an optimization test is the one its final call sequence
+// produces, as shrinking can find a greater value than fuzzing did.
+func TestOptimizationReportedValue(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/optimizations/improved_by_shrinking.sol",
+		configUpdates: func(config *config.ProjectConfig) {
+			config.Fuzzing.TargetContracts = []string{"TestContract"}
+			config.Fuzzing.TestLimit = 1_000
+			config.Fuzzing.Testing.PropertyTesting.Enabled = false
+			config.Fuzzing.Testing.AssertionTesting.Enabled = false
+			config.Slither.UseSlither = false
+		},
+		method: func(f *fuzzerTestContext) {
+			// Start the fuzzer
+			err := f.fuzzer.Start()
+			assert.NoError(t, err)
+
+			// Compare the reported value to the one returned when executing the final call sequence.
+			assert.Len(t, f.fuzzer.TestCases(), 1)
+			testCase := f.fuzzer.TestCases()[0].(*OptimizationTestCase)
+			finalValue := new(big.Int).SetBytes(testCase.optimizationTestTrace.TopLevelCallFrame.ReturnData)
+			assert.EqualValues(t, finalValue.String(), testCase.Value().String())
+		},
+	})
+}
+
 // TestChainBehaviour runs tests to ensure the chain behaves as expected.
 func TestChainBehaviour(t *testing.T) {
 	// Run a test to simulate out of gas errors to make sure its handled well by the Chain and does not panic.
