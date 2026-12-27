@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/crytic/medusa-geth/params"
@@ -16,6 +15,7 @@ import (
 	"github.com/crytic/medusa/logging"
 	"github.com/crytic/medusa/utils"
 	"github.com/rs/zerolog"
+	"github.com/shopspring/decimal"
 )
 
 type ProjectConfig struct {
@@ -147,14 +147,24 @@ func (cb *ContractBalance) UnmarshalJSON(data []byte) error {
 
 	// Scientific notation handling
 	if strings.ContainsAny(s, "eE") {
-		f, err := strconv.ParseFloat(s, 64)
+		// Parse exactly because a float64 can lose wei above 2^53 (for example, "1e23").
+		d, err := decimal.NewFromString(s)
 		if err != nil {
 			return fmt.Errorf("error parsing scientific notation while unmarshaling contract balance: %w", err)
 		}
-		plainStr := strconv.FormatFloat(f, 'f', 0, 64)
-		if _, ok := cb.SetString(plainStr, 10); !ok {
+		// Zero needs no exponent expansion, even with a very large exponent.
+		if d.IsZero() {
+			cb.SetInt64(0)
+			return nil
+		}
+		// Bound expansion to the previous parser's decimal exponent range. The
+		// configuration validator checks the exact uint256 range. A nonzero
+		// coefficient cannot cancel more decimal places than the input has digits.
+		const maxExponent = 308
+		if d.Exponent() > maxExponent || int64(d.Exponent()) < -int64(len(s)) || !d.IsInteger() {
 			return fmt.Errorf("invalid format for contract balance (scientific notation) while unmarshaling contract balance: %s", s)
 		}
+		cb.Set(d.BigInt())
 		return nil
 	}
 
