@@ -74,3 +74,15 @@ func TestDisabledColors(t *testing.T) {
 	_, _, ok := strings.Cut(buf.String(), prefix)
 	assert.True(t, ok)
 }
+
+// TestNilLogArguments exercises optional errors in the same message as a real error.
+func TestNilLogArguments(t *testing.T) {
+	var optional error
+	failure := fmt.Errorf("failed")
+	colored, plain, errs, _ := buildMsgs("start", optional, " end", failure)
+	assert.Equal(t, "start end", plain)
+	assert.NotContains(t, colored, "<nil>")
+	assert.Equal(t, []error{failure}, errs)
+	_, literal, _, _ := buildMsgs("<nil>")
+	assert.Equal(t, "<nil>", literal)
+}
