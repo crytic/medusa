@@ -133,8 +133,8 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 	contract.addMethod(
 		"roll", abi.Arguments{{Type: typeUint256}}, abi.Arguments{},
 		func(tracer *cheatCodeTracer, inputs []any) ([]any, *cheatCodeRawReturnData) {
-			// Capture the original block number
-			originalBlockNumber := tracer.chain.pendingBlockContext.BlockNumber
+			// Capture a copy of the original block number, as the one in the block context is updated in place
+			originalBlockNumber := new(big.Int).Set(tracer.chain.pendingBlockContext.BlockNumber)
 
 			// Retrieve the new block number
 			newBlockNumber := inputs[0].(*big.Int)
