@@ -37,52 +37,52 @@ func CreateFile(path string, fileName string) (*os.File, error) {
 
 // CopyFile copies a file from a source path to a destination path. File permissions are retained. Returns an error
 // if one occurs.
-func CopyFile(sourcePath string, targetPath string) error {
-	// Obtain file info for the source file
-	sourceInfo, err := os.Stat(sourcePath)
-	if err != nil {
-		return err
-	}
-
-	// If the path refers to a directory, return an error
-	if sourceInfo.IsDir() {
-		return fmt.Errorf("could not copy file from '%s' to '%s' because the source path refers to a directory", sourcePath, targetPath)
-	}
-
-	// Ensure the existence of the directory we wish to copy to.
-	targetDirectory := filepath.Dir(targetPath)
-	err = os.MkdirAll(targetDirectory, 0777)
-	if err != nil {
-		return err
-	}
-
-	// Open a handle to the source file. This handle is only read from, so a failure
-	// to close it cannot lose data.
+func CopyFile(sourcePath string, targetPath string) (err error) {
 	sourceFile, err := os.Open(sourcePath)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = sourceFile.Close() }()
 
-	// Get a handle to the created target file
-	targetFile, err := os.Create(targetPath)
+	sourceInfo, err := sourceFile.Stat()
 	if err != nil {
 		return err
 	}
-
-	// Copy contents from one file handle to the other. Close reports buffered writes
-	// that failed to flush, so a truncated copy is not reported as a success.
-	_, err = io.Copy(targetFile, sourceFile)
-	targetCloseErr := targetFile.Close()
-	if err == nil {
-		err = targetCloseErr
+	if sourceInfo.IsDir() {
+		return fmt.Errorf("could not copy file from '%s' to '%s' because the source path refers to a directory", sourcePath, targetPath)
 	}
-	if err != nil {
+
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0777); err != nil {
 		return err
 	}
 
-	// Modify the permissions of the file
-	return os.Chmod(targetPath, sourceInfo.Mode())
+	// Open without truncating until both handles are known to refer to different files.
+	targetFile, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE, sourceInfo.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := targetFile.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+
+	targetInfo, err := targetFile.Stat()
+	if err != nil {
+		return err
+	}
+	if os.SameFile(sourceInfo, targetInfo) {
+		return fmt.Errorf("cannot copy %q to %q: both paths refer to the same file", sourcePath, targetPath)
+	}
+	if targetInfo.Mode().IsRegular() {
+		if err := targetFile.Truncate(0); err != nil {
+			return err
+		}
+	}
+	if _, err := io.Copy(targetFile, sourceFile); err != nil {
+		return err
+	}
+	return targetFile.Chmod(sourceInfo.Mode())
 }
 
 // MoveFile will move a given file from the source path to the target path. Returns an error if one occurred.

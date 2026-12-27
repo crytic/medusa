@@ -64,10 +64,6 @@ func ExecuteInDirectory(t *testing.T, testPath string, method func()) {
 	err = os.Chdir(testDirectory)
 	require.NoError(t, err)
 
-	// Execute the given method
+	defer func() { require.NoError(t, os.Chdir(cwd)) }()
 	method()
-
-	// Restore our working directory (we must leave the test directory or else clean up will fail post testing)
-	err = os.Chdir(cwd)
-	require.NoError(t, err)
 }
