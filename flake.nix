@@ -25,7 +25,7 @@
       packages = {
         medusa = (pkgs.buildGo126Module.override { go = go126; }) {
           pname = "medusa";
-          version = "1.5.1";
+          version = "1.6.0";
           src = ./.;
           vendorHash = "sha256-hvD8o8x9KPcASaA2c83jpPU5ysjnEmaIrb00RILIZeg=";
           nativeBuildInputs = [
