@@ -7,7 +7,6 @@ import (
 	"github.com/crytic/medusa-geth/common"
 	"github.com/crytic/medusa-geth/core/tracing"
 	coretypes "github.com/crytic/medusa-geth/core/types"
-	"github.com/crytic/medusa-geth/core/vm"
 	"github.com/crytic/medusa-geth/eth/tracers"
 	"github.com/crytic/medusa/chain/types"
 )
@@ -17,6 +16,10 @@ import (
 type TestChainTracer struct {
 	// tracers.Tracer is extended by this logger.
 	*tracers.Tracer
+
+	// CaptureLogReader receives the log reader for this execution before OnTxStart.
+	// Upstream's VMContext exposes a read-only state view, which does not provide logs.
+	CaptureLogReader func(state types.LogReader)
 
 	// CaptureTxEndSetAdditionalResults can be used to set additional results captured from execution tracing. If this
 	// tracer is used during transaction execution (block creation), the results can later be queried from the block.
@@ -39,14 +42,19 @@ func NewTestChainTracerRouter() *TestChainTracerRouter {
 	}
 	innerTracer := &tracers.Tracer{
 		Hooks: &tracing.Hooks{
-			OnTxStart: tracer.OnTxStart,
-			OnTxEnd:   tracer.OnTxEnd,
-			OnEnter:   tracer.OnEnter,
-			OnExit:    tracer.OnExit,
-			OnOpcode:  tracer.OnOpcode,
+			OnTxStart:  tracer.OnTxStart,
+			OnTxEndV2:  tracer.OnTxEndV2,
+			OnEnter:    tracer.OnEnter,
+			OnExit:     tracer.OnExit,
+			OnOpcodeV2: tracer.OnOpcodeV2,
+			OnFaultV2:  tracer.OnFaultV2,
 		},
 	}
-	tracer.nativeTracer = &TestChainTracer{Tracer: innerTracer, CaptureTxEndSetAdditionalResults: tracer.CaptureTxEndSetAdditionalResults}
+	tracer.nativeTracer = &TestChainTracer{
+		Tracer:                           innerTracer,
+		CaptureLogReader:                 tracer.CaptureLogReader,
+		CaptureTxEndSetAdditionalResults: tracer.CaptureTxEndSetAdditionalResults,
+	}
 
 	return tracer
 
@@ -72,6 +80,15 @@ func (t *TestChainTracerRouter) Tracers() []*TestChainTracer {
 	return slices.Clone(t.tracers)
 }
 
+// CaptureLogReader forwards the log reader through nested tracer routers.
+func (t *TestChainTracerRouter) CaptureLogReader(state types.LogReader) {
+	for _, tracer := range t.tracers {
+		if tracer.CaptureLogReader != nil {
+			tracer.CaptureLogReader(state)
+		}
+	}
+}
+
 // OnTxStart is called upon the start of transaction execution, as defined by tracers.Tracer.
 func (t *TestChainTracerRouter) OnTxStart(vm *tracing.VMContext, tx *coretypes.Transaction, from common.Address) {
 	// Call the underlying method for each registered tracer.
@@ -84,11 +101,13 @@ func (t *TestChainTracerRouter) OnTxStart(vm *tracing.VMContext, tx *coretypes.T
 
 // OnTxEnd is called upon the end of transaction execution, as defined by tracers.Tracer.
 func (t *TestChainTracerRouter) OnTxEnd(receipt *coretypes.Receipt, err error) {
-	// Call the underlying method for each registered tracer.
+	t.OnTxEndV2(receipt, nil, err)
+}
+
+// OnTxEndV2 forwards the execution and state gas breakdown to tracers that accept it.
+func (t *TestChainTracerRouter) OnTxEndV2(receipt *coretypes.Receipt, usage *tracing.TxGasUsage, err error) {
 	for _, tracer := range t.tracers {
-		if tracer.OnTxEnd != nil {
-			tracer.OnTxEnd(receipt, err)
-		}
+		tracer.EmitTxEnd(receipt, usage, err)
 	}
 }
 
@@ -114,22 +133,25 @@ func (t *TestChainTracerRouter) OnExit(depth int, output []byte, gasUsed uint64,
 
 // OnOpcode records data from an EVM state update, as defined by tracers.Tracer.
 func (t *TestChainTracerRouter) OnOpcode(pc uint64, op byte, gas, cost uint64, scope tracing.OpContext, rData []byte, depth int, err error) {
-	// Call the underlying method for each registered tracer.
-	for _, tracer := range t.tracers {
-		if tracer.OnOpcode != nil {
+	t.OnOpcodeV2(pc, op, tracing.Gas{Execution: gas}, tracing.OpCost{Execution: cost}, scope, rData, depth, err)
+}
 
-			tracer.OnOpcode(pc, op, gas, cost, scope, rData, depth, err)
-		}
+// OnOpcodeV2 forwards both gas dimensions and preserves legacy opcode hooks.
+func (t *TestChainTracerRouter) OnOpcodeV2(pc uint64, op byte, gas tracing.Gas, cost tracing.OpCost, scope tracing.OpContext, rData []byte, depth int, err error) {
+	for _, tracer := range t.tracers {
+		tracer.EmitOpcode(pc, op, gas, cost, scope, rData, depth, err)
 	}
 }
 
 // OnFault records an execution fault, as defined by tracers.Tracer.
-func (t *TestChainTracerRouter) OnFault(pc uint64, op byte, gas, cost uint64, scope *vm.ScopeContext, depth int, err error) {
-	// Call the underlying method for each registered tracer.
+func (t *TestChainTracerRouter) OnFault(pc uint64, op byte, gas, cost uint64, scope tracing.OpContext, depth int, err error) {
+	t.OnFaultV2(pc, op, tracing.Gas{Execution: gas}, tracing.OpCost{Execution: cost}, scope, depth, err)
+}
+
+// OnFaultV2 forwards both gas dimensions and preserves legacy fault hooks.
+func (t *TestChainTracerRouter) OnFaultV2(pc uint64, op byte, gas tracing.Gas, cost tracing.OpCost, scope tracing.OpContext, depth int, err error) {
 	for _, tracer := range t.tracers {
-		if tracer.OnFault != nil {
-			tracer.OnFault(pc, op, gas, cost, scope, depth, err)
-		}
+		tracer.EmitFault(pc, op, gas, cost, scope, depth, err)
 	}
 }
 

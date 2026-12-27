@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/crytic/medusa/compilation/types"
-
+	"github.com/crytic/medusa-geth/params"
 	"github.com/crytic/medusa/chain/config"
 	"github.com/crytic/medusa/compilation"
+	"github.com/crytic/medusa/compilation/types"
 	"github.com/crytic/medusa/logging"
 	"github.com/crytic/medusa/utils"
 	"github.com/rs/zerolog"
@@ -455,9 +455,19 @@ func (p *ProjectConfig) Validate() error {
 		return errors.New("project configuration must specify a positive number for the timeout")
 	}
 
-	// Verify gas limit is appropriate
+	// Amsterdam caps the total transaction budget separately from execution gas.
 	if p.Fuzzing.TransactionGasLimit == 0 {
 		return errors.New("project configuration must specify a transaction gas limit which is non-zero")
+	}
+	if p.Fuzzing.TransactionGasLimit > params.MaxTxTotalGas {
+		return fmt.Errorf("transactionGasLimit must not exceed %d", params.MaxTxTotalGas)
+	}
+
+	// Deployment values must fit the EVM's unsigned 256-bit message field.
+	for i, balance := range p.Fuzzing.TargetContractsBalances {
+		if balance == nil || balance.Sign() < 0 || balance.BitLen() > 256 {
+			return fmt.Errorf("targetContractsBalances[%d] must be an unsigned 256-bit integer in wei", i)
+		}
 	}
 
 	// Log warning if max block delay is zero

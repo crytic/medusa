@@ -21,6 +21,7 @@ import (
 
 	"github.com/crytic/medusa-geth/common"
 	. "github.com/crytic/medusa-geth/core"
+	"github.com/crytic/medusa-geth/core/tracing"
 	gethtypes "github.com/crytic/medusa-geth/core/types"
 	"github.com/crytic/medusa-geth/core/vm"
 	"github.com/crytic/medusa-geth/crypto"
@@ -41,14 +42,19 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 	// Apply the OnTxStart and OnTxEnd hooks
 	if evm.Config.Tracer != nil && evm.Config.Tracer.OnTxStart != nil {
 		evm.Config.Tracer.OnTxStart(evm.GetVMContext(), tx, msg.From)
-		if evm.Config.Tracer.OnTxEnd != nil {
-			defer func() {
-				evm.Config.Tracer.OnTxEnd(receipt, err)
-			}()
-		}
+	}
+	if evm.Config.Tracer.HasTxEndHook() {
+		defer func() {
+			var usage *tracing.TxGasUsage
+			if result != nil {
+				usage = result.GasUsage
+			}
+			evm.Config.Tracer.EmitTxEnd(receipt, usage, err)
+		}()
 	}
 
-	// Apply the transaction to the current state (included in the env).
+	// With nonce checks disabled, earlier calls in this block can share this hash.
+	previousLogCount := len(statedb.GetLogs(tx.Hash()))
 	result, err = ApplyMessage(evm, msg, gp)
 	if err != nil {
 		return nil, nil, err
@@ -57,11 +63,11 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 	// Update the state with pending changes.
 	var root []byte
 	if config.IsByzantium(blockNumber) {
-		statedb.Finalise(true)
+		statedb.Finalise(evm.GetRules())
 	} else {
-		root = statedb.IntermediateRoot(config.IsEIP158(blockNumber)).Bytes()
+		root = statedb.IntermediateRoot(evm.GetRules()).Bytes()
 	}
-	*usedGas += result.UsedGas
+	*usedGas = gp.CumulativeUsed()
 
 	// TODO: Explore using the MakeReceipt function in `core`. The core risk is an interface conversion which will have
 	//  a potential perf hit
@@ -74,6 +80,7 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 		receipt.Status = gethtypes.ReceiptStatusSuccessful
 	}
 	receipt.TxHash = tx.Hash()
+	receipt.EffectiveGasPrice = evm.TxContext.GasPrice.ToBig()
 	receipt.GasUsed = result.UsedGas
 
 	// If the transaction created a contract, store the creation address in the receipt.
@@ -93,11 +100,21 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 		}
 	}
 
-	// Set the receipt logs and create the bloom filter.
-	receipt.Logs = statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash)
+	// Geth now stores only consensus log fields. Populate the derived fields
+	// before delivering the receipt to tracers, including block-wide log indices.
+	receipt.Logs = statedb.GetLogs(receipt.TxHash)[previousLogCount:]
 	receipt.Bloom = gethtypes.CreateBloom(receipt)
 	receipt.BlockHash = blockHash
 	receipt.BlockNumber = blockNumber
 	receipt.TransactionIndex = uint(statedb.TxIndex())
+	firstLog := statedb.LogCount() - uint(len(receipt.Logs))
+	for i, log := range receipt.Logs {
+		log.TxHash = receipt.TxHash
+		log.TxIndex = receipt.TransactionIndex
+		log.Index = firstLog + uint(i)
+		log.BlockHash = blockHash
+		log.BlockNumber = blockNumber.Uint64()
+		log.BlockTimestamp = evm.Context.Time
+	}
 	return receipt, result, nil
 }
