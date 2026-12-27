@@ -130,7 +130,7 @@ var integerMutationMethods = []func(*MutationalValueGenerator, *big.Int, ...*big
 		// Divide a random input
 		divisor := inputs[g.randomProvider.Intn(len(inputs))]
 		if divisor.Cmp(big.NewInt(0)) == 0 {
-			return big.NewInt(1) // leave unchanged if divisor was zero (would've caused panic)
+			return new(big.Int).Set(x) // A zero divisor leaves the input unchanged.
 		}
 		return big.NewInt(0).Div(x, divisor)
 	},
