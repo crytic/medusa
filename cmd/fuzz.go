@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 
 	"github.com/crytic/medusa/cmd/exitcodes"
-	"github.com/crytic/medusa/logging/colors"
-
 	"github.com/crytic/medusa/fuzzing"
 	"github.com/crytic/medusa/fuzzing/config"
+	"github.com/crytic/medusa/internal/mcpserver"
+	"github.com/crytic/medusa/logging/colors"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -76,6 +76,20 @@ func cmdValidateFuzzArgs(cmd *cobra.Command, args []string) error {
 // #2: If a custom file was provided (--config was used), and we can't find the file, throw an error.
 // #3: If medusa.json can't be found, use the default project configuration.
 func cmdRunFuzz(cmd *cobra.Command, args []string) error {
+	// Reserve the port before compilation. Start serving only once the campaign is ready.
+	var server *mcpserver.Server
+	if cmd.Flags().Changed("mcp-port") {
+		port, err := cmd.Flags().GetInt("mcp-port")
+		if err != nil {
+			return err
+		}
+		server, err = mcpserver.Listen(port, version)
+		if err != nil {
+			return fmt.Errorf("cannot start MCP server (--mcp-port %d): %w", port, err)
+		}
+		defer server.Close()
+	}
+
 	var projectConfig *config.ProjectConfig
 
 	// Check to see if --config flag was used and store the value of --config flag
@@ -154,6 +168,9 @@ func cmdRunFuzz(cmd *cobra.Command, args []string) error {
 	fuzzer, fuzzErr := fuzzing.NewFuzzer(*projectConfig)
 	if fuzzErr != nil {
 		return exitcodes.NewErrorWithExitCode(fuzzErr, exitcodes.ExitCodeHandledError)
+	}
+	if server != nil {
+		fuzzer.Events.FuzzerStarting.Subscribe(server.Start)
 	}
 
 	// Stop our fuzzing on keyboard interrupts

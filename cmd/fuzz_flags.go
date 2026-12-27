@@ -23,6 +23,8 @@ func addFuzzFlags() error {
 	// Config file
 	fuzzCmd.Flags().String("config", "", "path to config file")
 
+	fuzzCmd.Flags().Int("mcp-port", 0, "enable the local MCP server at http://127.0.0.1:PORT/mcp (1-65535)")
+
 	// Compilation Target
 	fuzzCmd.Flags().String("compilation-target", "", TargetFlagDescription)
 
