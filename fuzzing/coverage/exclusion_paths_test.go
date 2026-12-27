@@ -43,6 +43,18 @@ func TestShouldExcludeFile(t *testing.T) {
 			expected: false,
 		},
 		{
+			name:     "escaped brackets in slash-style glob",
+			filePath: "src/Token[1].sol", patterns: []string{`src/Token\[1\].sol`}, expected: true,
+		},
+		{
+			name:     "escaped question mark is not a path separator",
+			filePath: "src/Token/A.sol", patterns: []string{`src/Token\?.sol`}, expected: false,
+		},
+		{
+			name:     "escaped wildcard in plain filename",
+			filePath: "Token*.sol", patterns: []string{`Token\*.sol`}, expected: true,
+		},
+		{
 			name:     "no exclusions",
 			filePath: "lib/forge-std/src/Vm.sol",
 			patterns: []string{},

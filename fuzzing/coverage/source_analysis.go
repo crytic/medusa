@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -68,13 +69,19 @@ func (s *SourceAnalysis) CoveredLineCount() int {
 func shouldExcludeFile(filePath string, exclusionPatterns []string) bool {
 	filePath = normalizeCoveragePath(filePath)
 	for _, pattern := range exclusionPatterns {
-		pattern = normalizeCoveragePath(pattern)
+		// Backslashes can also escape glob metacharacters. Only interpret them as
+		// separators in a Windows-style pattern with a literal path component.
+		if !strings.Contains(pattern, "/") && windowsCoveragePattern.MatchString(pattern) {
+			pattern = normalizeCoveragePath(pattern)
+		}
 		if matched, err := doublestar.Match(pattern, filePath); err == nil && matched {
 			return true
 		}
 	}
 	return false
 }
+
+var windowsCoveragePattern = regexp.MustCompile(`\\[^*?\[\]{}\\]`)
 
 // normalizeCoveragePath ensures exclusion patterns behave consistently across platforms and compiler-produced paths.
 func normalizeCoveragePath(path string) string {
