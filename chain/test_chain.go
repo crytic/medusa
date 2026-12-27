@@ -552,6 +552,8 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 
 	// Logs emitted during a call must be keyed by this call, even if the state
 	// was provided externally or previously used for another transaction.
+	// TODO: Restore the previous transaction context when medusa-geth exposes it.
+	// RevertToSnapshot leaves the call's hash, transaction index and block access index in place.
 	state.SetTxContext(tx.Hash(), 0, 1)
 	extendedTracerRouter.CaptureLogReader(state)
 	if evm.Config.Tracer != nil && evm.Config.Tracer.OnTxStart != nil {

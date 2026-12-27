@@ -53,7 +53,8 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 		}()
 	}
 
-	// Apply the transaction to the current state (included in the env).
+	// With nonce checks disabled, earlier calls in this block can share this hash.
+	previousLogCount := len(statedb.GetLogs(tx.Hash()))
 	result, err = ApplyMessage(evm, msg, gp)
 	if err != nil {
 		return nil, nil, err
@@ -101,7 +102,7 @@ func EVMApplyTransaction(msg *Message, config *params.ChainConfig, testChainConf
 
 	// Geth now stores only consensus log fields. Populate the derived fields
 	// before delivering the receipt to tracers, including block-wide log indices.
-	receipt.Logs = statedb.GetLogs(receipt.TxHash)
+	receipt.Logs = statedb.GetLogs(receipt.TxHash)[previousLogCount:]
 	receipt.Bloom = gethtypes.CreateBloom(receipt)
 	receipt.BlockHash = blockHash
 	receipt.BlockNumber = blockNumber
