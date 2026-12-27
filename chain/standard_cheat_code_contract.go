@@ -550,9 +550,8 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 	contract.addMethod(
 		"snapshot", abi.Arguments{}, abi.Arguments{{Type: typeUint256}},
 		func(tracer *cheatCodeTracer, inputs []any) ([]any, *cheatCodeRawReturnData) {
-			snapshotID := tracer.chain.State().Snapshot()
-
-			return []any{snapshotID}, nil
+			snapshotToken := tracer.createStateSnapshot()
+			return []any{new(big.Int).SetUint64(snapshotToken)}, nil
 		},
 	)
 
@@ -560,10 +559,8 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 	contract.addMethod(
 		"revertTo", abi.Arguments{{Type: typeUint256}}, abi.Arguments{{Type: typeBool}},
 		func(tracer *cheatCodeTracer, inputs []any) ([]any, *cheatCodeRawReturnData) {
-			snapshotID := inputs[0].(*big.Int)
-			tracer.chain.State().RevertToSnapshot(int(snapshotID.Int64()))
-
-			return []any{true}, nil
+			reverted, rawReturnData := tracer.revertToStateSnapshot(inputs[0].(*big.Int))
+			return []any{reverted}, rawReturnData
 		},
 	)
 
