@@ -1,6 +1,7 @@
 package fuzzing
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -323,17 +324,16 @@ func (fw *FuzzerWorker) bindCorpusElement(currentIndex int) error {
 // sequence is nil, a call message will be created in its place, targeting a state changing method of a contract
 // deployed in the Chain. Note that this function also replays the corpus call sequences before entering the main fuzzing loop.
 // Returns any requests for call sequence shrinking or an error if one occurs.
-func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, error) {
+func (fw *FuzzerWorker) testNextCallSequence() (_ []ShrinkCallSequenceRequest, err error) {
 	// We will make a copy of the worker's base value set so that we can rollback to it at the end of the call sequence
 	originalValueSet := fw.valueSet.Clone()
 
-	// After testing the sequence, we'll want to rollback changes to reset our testing state.
-	var err error
+	// Return to the testing base even when execution stopped partway through.
 	defer func() {
 		// Reset the value set back to the original
 		fw.valueSet = originalValueSet
-		if err == nil {
-			err = fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex)
+		if rollbackErr := fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex); rollbackErr != nil {
+			err = errors.Join(err, rollbackErr)
 		}
 	}()
 
@@ -452,12 +452,11 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 // testShrunkenCallSequence tests a provided shrunken call sequence to verify it continues to satisfy the provided
 // shrink verifier. Chain state is reverted to the testing base prior to returning.
 // Returns a boolean indicating if the shrunken call sequence is valid for a given shrink request, or an error if one occurred.
-func (fw *FuzzerWorker) testShrunkenCallSequence(possibleShrunkSequence calls.CallSequence, shrinkRequest ShrinkCallSequenceRequest) (bool, error) {
-	// After testing the sequence, we'll want to rollback changes to reset our testing state.
-	var err error
+func (fw *FuzzerWorker) testShrunkenCallSequence(possibleShrunkSequence calls.CallSequence, shrinkRequest ShrinkCallSequenceRequest) (_ bool, err error) {
+	// Return to the testing base even when execution stopped partway through.
 	defer func() {
-		if err == nil {
-			err = fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex)
+		if rollbackErr := fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex); rollbackErr != nil {
+			err = errors.Join(err, rollbackErr)
 		}
 	}()
 
