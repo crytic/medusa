@@ -285,7 +285,8 @@ func (t *TestChain) Clone(onCreateFunc func(chain *TestChain) error) (*TestChain
 	if onCreateFunc != nil {
 		err = onCreateFunc(targetChain)
 		if err != nil {
-			return nil, fmt.Errorf("could not clone chain due to error: %v", err)
+			targetChain.Close()
+			return nil, fmt.Errorf("could not clone chain due to error: %w", err)
 		}
 	}
 
