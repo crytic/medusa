@@ -18,6 +18,7 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/crytic/medusa-geth/common"
+	"github.com/crytic/medusa-geth/common/bitutil"
 	"github.com/crytic/medusa-geth/common/math"
 	"github.com/crytic/medusa-geth/core"
 	gethState "github.com/crytic/medusa-geth/core/state"
@@ -42,6 +43,9 @@ type TestChain struct {
 
 	// pendingBlock is a block currently under construction by the chain which has not yet been committed.
 	pendingBlock *types.Block
+
+	// pendingBlockGasPool retains both execution and state gas usage across transactions.
+	pendingBlockGasPool *core.GasPool
 
 	// pendingBlockContext is the vm.BlockContext for the current pending block. This is used to override the EVM
 	// interpreter's behavior, e.g. for cheatcodes. This should be set when a new EVM is created by the test chain e.g. using vm.NewEVM.
@@ -144,23 +148,16 @@ func newTestChainWithStateFactory(
 	testChainConfig *config.TestChainConfig,
 	stateFactory state.MedusaStateFactory) (*TestChain, error) {
 
-	// Copy our chain config, so it is not shared across chains.
-	chainConfig, err := utils.CopyChainConfig(params.TestChainConfig)
+	// Follow the execution forks enabled by the bundled Geth development chain.
+	// Copy the blob schedule along with the config so chains cannot mutate shared defaults.
+	devConfig := *params.AllDevChainProtocolChanges
+	devConfig.BlobScheduleConfig = params.DefaultBlobSchedule
+	chainConfig, err := utils.CopyChainConfig(&devConfig)
 	if err != nil {
 		return nil, err
 	}
-
-	// TODO: go-ethereum doesn't set prague start time for THEIR test `ChainConfig` struct.
-	//   Note: We have our own `TestChainConfig` definition that is different (second argument in this function).
-	//  We should allow the user to provide a go-ethereum `ChainConfig` to do custom fork selection, inside of our
-	//  `TestChainConfig` definition. Or we should wrap it in our own struct to simplify the options and not pollute
-	//  our overall medusa project config.
-	pragueTime := uint64(0)
-	chainConfig.PragueTime = &pragueTime
-	chainConfig.ShanghaiTime = &pragueTime
-	chainConfig.CancunTime = &pragueTime
-	// Set the default blob schedule
-	chainConfig.BlobScheduleConfig = params.DefaultBlobSchedule
+	// Preserve Medusa's chain ID rather than the development network's ID.
+	chainConfig.ChainID = new(big.Int).Set(params.TestChainConfig.ChainID)
 
 	// Create our genesis definition with our default chain config.
 	genesisDefinition := &core.Genesis{
@@ -544,6 +541,7 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 		NoBaseFee:        true,
 		ConfigExtensions: t.vmConfigExtensions,
 	})
+	defer evm.Release()
 
 	// Set our block context and chain config in order for cheatcodes to override what EVM interpreter sees.
 	t.pendingBlockContext = &evm.Context
@@ -552,19 +550,26 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 	// Create a tx from our msg, for hashing/receipt purposes
 	tx := utils.MessageToTransaction(msg)
 
-	// Need to explicitly call OnTxStart hook
+	// Logs emitted during a call must be keyed by this call, even if the state
+	// was provided externally or previously used for another transaction.
+	state.SetTxContext(tx.Hash(), 0, 1)
+	extendedTracerRouter.CaptureLogReader(state)
 	if evm.Config.Tracer != nil && evm.Config.Tracer.OnTxStart != nil {
 		evm.Config.Tracer.OnTxStart(evm.GetVMContext(), tx, msg.From)
 	}
 	// Fund the gas pool, so it can execute endlessly (no block gas limit).
 
-	gasPool := new(core.GasPool).AddGas(MAX_UINT_64.Uint64())
+	gasPool := core.NewGasPool(MAX_UINT_64.Uint64())
 
 	// Perform our state transition to obtain the result.
 	msgResult, err := core.ApplyMessage(evm, msg, gasPool)
 
 	// Revert to our state snapshot to undo any changes.
 	state.RevertToSnapshot(snapshot)
+	if err != nil {
+		evm.Config.Tracer.EmitTxEnd(nil, nil, err)
+		return nil, err
+	}
 
 	// Gather receipt for OnTxEnd
 	receipt := &gethTypes.Receipt{Type: tx.Type()}
@@ -576,11 +581,7 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 	receipt.TxHash = tx.Hash()
 	receipt.GasUsed = msgResult.UsedGas
 
-	// HACK: use OnTxEnd to store the execution trace.
-	// Need to explicitly call OnTxEnd
-	if evm.Config.Tracer != nil && evm.Config.Tracer.OnTxEnd != nil {
-		evm.Config.Tracer.OnTxEnd(receipt, err)
-	}
+	evm.Config.Tracer.EmitTxEnd(receipt, msgResult.GasUsage, nil)
 
 	return msgResult, err
 }
@@ -649,7 +650,7 @@ func (t *TestChain) PendingBlockCreateWithBaseBlockContext(baseBlockContext *typ
 	// - State root hash reflects the state after applying block updates (no transactions, so unchanged from last block)
 	// - Other hashes will populate as we apply transactions
 	// - Bloom is aggregated for each transaction in the block (for now empty).
-	// - GasUsed is aggregated for each transaction in the block (for now zero).
+	// - GasUsed is the block gas pool's usage (for now zero).
 	// - We don't care too much about difficulty and mix digest so setting them to random things
 	header := &gethTypes.Header{
 		ParentHash:  parentBlockHash,
@@ -669,9 +670,19 @@ func (t *TestChain) PendingBlockCreateWithBaseBlockContext(baseBlockContext *typ
 		MixDigest:   parentBlockHash,
 		BaseFee:     new(big.Int).Set(baseBlockContext.BaseFee),
 	}
+	if t.chainConfig.IsAmsterdam(header.Number, header.Time) {
+		var slot uint64
+		if baseBlockContext.SlotNumber != nil {
+			slot = *baseBlockContext.SlotNumber
+		} else if parentSlot := t.Head().Header.SlotNumber; parentSlot != nil {
+			slot = *parentSlot + 1
+		}
+		header.SlotNumber = &slot
+	}
 
 	// Create a new block for our test chain
 	t.pendingBlock = types.NewBlock(header)
+	t.pendingBlockGasPool = core.NewGasPool(header.GasLimit)
 
 	// Set the block hash
 	// Note that this block hash may change if cheatcodes that update the block header are used (e.g. warp)
@@ -714,8 +725,9 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 		return errors.New("could not add tx to the chain's pending block because no pending block was created")
 	}
 
-	// Create a gas pool indicating how much gas can be spent executing the transaction.
-	gasPool := new(core.GasPool).AddGas(t.pendingBlock.Header.GasLimit - t.pendingBlock.Header.GasUsed)
+	// Keep both gas dimensions for the whole block. Receipt gas is a separate,
+	// refunded scalar and cannot reconstruct Amsterdam's remaining block budget.
+	gasPool := t.pendingBlockGasPool
 
 	// Create a tx from our msg, for hashing/receipt purposes
 	tx := utils.MessageToTransaction(message)
@@ -744,10 +756,11 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 	vmConfig.Tracer = extendedTracerRouter.NativeTracer().Hooks
 
 	// Set tx context
-	t.state.SetTxContext(tx.Hash(), len(t.pendingBlock.Messages))
+	t.state.SetTxContext(tx.Hash(), len(t.pendingBlock.Messages), uint32(len(t.pendingBlock.Messages)+1))
 
 	// Create our EVM instance.
 	evm := vm.NewEVM(blockContext, t.state, t.chainConfig, vmConfig)
+	defer evm.Release()
 
 	// Set our block context and chain config in order for cheatcodes to override what EVM interpreter sees.
 	t.pendingBlockContext = &evm.Context
@@ -755,8 +768,13 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 
 	// Apply our transaction
 	var usedGas uint64
+	stateSnapshot := t.state.Snapshot()
+	gasSnapshot := gasPool.Snapshot()
+	extendedTracerRouter.CaptureLogReader(t.state)
 	receipt, executionResult, err := vendored.EVMApplyTransaction(message, t.chainConfig, t.testChainConfig, &t.pendingBlock.Header.Coinbase, gasPool, t.state, t.pendingBlock.Header.Number, t.pendingBlock.Hash, tx, &usedGas, evm)
 	if err != nil {
+		t.state.RevertToSnapshot(stateSnapshot)
+		gasPool.Set(gasSnapshot)
 		return fmt.Errorf("test chain state write error when adding tx to pending block: %v", err)
 	}
 
@@ -772,9 +790,12 @@ func (t *TestChain) PendingBlockAddTx(message *core.Message, additionalTracers .
 	t.transactionTracerRouter.CaptureTxEndSetAdditionalResults(messageResult)
 
 	// Update our gas used in the block header
-	t.pendingBlock.Header.GasUsed += receipt.GasUsed
-	// Update our block's bloom filter
-	t.pendingBlock.Header.Bloom.Add(receipt.Bloom.Bytes())
+	t.pendingBlock.Header.GasUsed = gasPool.Used()
+	// Merge the receipt's bloom bits, as in gethTypes.MergeBloom.
+	if len(receipt.Logs) > 0 {
+		bloom := &t.pendingBlock.Header.Bloom
+		bitutil.ORBytes(bloom[:], bloom[:], receipt.Bloom[:])
+	}
 	// Update our block's transactions and results.
 	t.pendingBlock.Messages = append(t.pendingBlock.Messages, message)
 	t.pendingBlock.MessageResults = append(t.pendingBlock.MessageResults, messageResult)
@@ -807,7 +828,8 @@ func (t *TestChain) PendingBlockCommit() error {
 	}
 
 	// Perform a state commit to obtain the root hash for our block.
-	root, err := t.state.Commit(t.pendingBlock.Header.Number.Uint64(), true, true)
+	rules := t.chainConfig.Rules(t.pendingBlock.Header.Number, true, t.pendingBlock.Header.Time)
+	root, err := t.state.Commit(rules, t.pendingBlock.Header.Number.Uint64())
 	t.pendingBlock.Header.Root = root
 
 	if err != nil {
@@ -834,11 +856,23 @@ func (t *TestChain) PendingBlockCommit() error {
 	// Append our new block to our chain.
 	// Update the block hash since cheatcodes may have changed aspects of the header (e.g. time or number)
 	t.pendingBlock.Hash = t.pendingBlock.Header.Hash()
+	// The final hash, number and timestamp can differ from the provisional
+	// values seen by tracers while the block was being built.
+	for _, result := range t.pendingBlock.MessageResults {
+		receipt := result.Receipt
+		receipt.BlockHash = t.pendingBlock.Hash
+		for _, log := range receipt.Logs {
+			log.BlockHash = t.pendingBlock.Hash
+			log.BlockNumber = t.pendingBlock.Header.Number.Uint64()
+			log.BlockTimestamp = t.pendingBlock.Header.Time
+		}
+	}
 	t.blocks = append(t.blocks, t.pendingBlock)
 
 	// Clear our pending block, but keep a copy of it to emit our event
 	pendingBlock := t.pendingBlock
 	t.pendingBlock = nil
+	t.pendingBlockGasPool = nil
 
 	// Emit our event for committing a new block as the chain head
 	err = t.Events.PendingBlockCommitted.Publish(PendingBlockCommittedEvent{
@@ -862,6 +896,7 @@ func (t *TestChain) PendingBlockDiscard() error {
 	// Clear our pending block, but keep a copy of it to emit our event
 	pendingBlock := t.pendingBlock
 	t.pendingBlock = nil
+	t.pendingBlockGasPool = nil
 	t.pendingBlockContext = nil
 	t.pendingBlockChainConfig = nil
 
