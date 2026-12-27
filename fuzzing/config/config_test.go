@@ -3,8 +3,49 @@ package config
 import (
 	"encoding/json"
 	"math/big"
+	"strings"
 	"testing"
+
+	"github.com/crytic/medusa-geth/params"
+	"github.com/stretchr/testify/require"
 )
+
+// TestDeploymentBalanceLimits checks the conversion boundary for configured ETH values.
+func TestDeploymentBalanceLimits(t *testing.T) {
+	cfg, err := GetDefaultProjectConfig("")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name    string
+		balance string
+		valid   bool
+	}{
+		{"zero", `"0"`, true},
+		{"maximum", `"0x` + strings.Repeat("f", 64) + `"`, true},
+		{"overflow", `"0x1` + strings.Repeat("0", 64) + `"`, false},
+		{"scientific overflow", `"1e80"`, false},
+		{"negative", `"-1"`, false},
+		{"null", `null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, json.Unmarshal([]byte(`["1",`+tc.balance+`]`), &cfg.Fuzzing.TargetContractsBalances))
+			if tc.valid {
+				require.NoError(t, cfg.Validate())
+			} else {
+				require.ErrorContains(t, cfg.Validate(), "targetContractsBalances[1]")
+			}
+		})
+	}
+}
+
+// TestTransactionGasLimit checks the total budget, which can exceed the execution cap.
+func TestTransactionGasLimit(t *testing.T) {
+	cfg, err := GetDefaultProjectConfig("")
+	require.NoError(t, err)
+	cfg.Fuzzing.TransactionGasLimit = params.MaxTxTotalGas
+	require.NoError(t, cfg.Validate())
+	cfg.Fuzzing.TransactionGasLimit++
+	require.ErrorContains(t, cfg.Validate(), "transactionGasLimit")
+}
 
 // TestUnmarshalBalances will test the unmarshalling of a ContractBalance from a string
 func TestUnmarshalBalances(t *testing.T) {

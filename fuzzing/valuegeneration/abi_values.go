@@ -846,6 +846,9 @@ func decodeJSONArgument(inputType *abi.Type, value any, deployedContractAddr map
 		if !ok {
 			return nil, fmt.Errorf("invalid JSON value, array expected")
 		}
+		if len(arr) != inputType.Size {
+			return nil, fmt.Errorf("invalid number of array elements, expected %v but got %v", inputType.Size, len(arr))
+		}
 		// This needs to be an array type, not a slice. But arrays can't be dynamically defined without reflection.
 		array := reflect.Indirect(reflect.New(inputType.GetType()))
 		for i, e := range arr {
@@ -886,7 +889,7 @@ func decodeJSONArgument(inputType *abi.Type, value any, deployedContractAddr map
 				return nil, fmt.Errorf("value for struct field %s not provided", fieldName)
 			}
 			eleValue, err := decodeJSONArgument(eleType, fieldValue, deployedContractAddr)
-			if !ok {
+			if err != nil {
 				return nil, fmt.Errorf("cannot parse struct field %s, error: %s", fieldName, err)
 			}
 			reflectionutils.SetField(field, eleValue)

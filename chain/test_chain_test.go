@@ -9,11 +9,14 @@ import (
 	"github.com/crytic/medusa-geth/accounts/abi"
 	"github.com/crytic/medusa-geth/common"
 	"github.com/crytic/medusa-geth/core"
+	"github.com/crytic/medusa-geth/core/tracing"
 	"github.com/crytic/medusa-geth/core/types"
 	"github.com/crytic/medusa/compilation/platforms"
 	"github.com/crytic/medusa/utils"
 	"github.com/crytic/medusa/utils/testutils"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // verifyChain verifies various state properties in a TestChain, such as if previous block hashes are correct,
@@ -64,6 +67,36 @@ func createChain(t *testing.T) (*TestChain, []common.Address) {
 	assert.NoError(t, err)
 
 	return chain, senders
+}
+
+// TestChainRepeatedTxHash checks that identical calls each get their own receipt logs.
+func TestChainRepeatedTxHash(t *testing.T) {
+	chain, senders := createChain(t)
+	t.Cleanup(chain.Close)
+	block, err := chain.PendingBlockCreate()
+	require.NoError(t, err)
+
+	// Emit one empty LOG0 per call. Skipping the nonce check lets us reuse the same hash.
+	target := common.HexToAddress("0x1000")
+	chain.State().SetCode(target, common.FromHex("5f5fa000"), tracing.CodeChangeUnspecified)
+	msg := &core.Message{
+		From: senders[0], To: &target, GasLimit: 100_000,
+		Value: new(uint256.Int), GasPrice: new(uint256.Int), GasFeeCap: new(uint256.Int), GasTipCap: new(uint256.Int),
+	}
+	msg.SkipNonceCheck()
+	for range 2 {
+		require.NoError(t, chain.PendingBlockAddTx(msg))
+	}
+
+	// Check both receipts after the second call so we catch changes to the first log.
+	require.Len(t, block.MessageResults, 2)
+	require.Equal(t, block.MessageResults[0].Receipt.TxHash, block.MessageResults[1].Receipt.TxHash)
+	for i, result := range block.MessageResults {
+		require.NoError(t, result.ExecutionResult.Err)
+		require.Len(t, result.Receipt.Logs, 1)
+		assert.Equal(t, uint(i), result.Receipt.Logs[0].TxIndex)
+		assert.Equal(t, uint(i), result.Receipt.Logs[0].Index)
+	}
 }
 
 // TestChainReverting creates a TestChain and creates blocks and later reverts backward through all possible steps
@@ -225,18 +258,16 @@ func TestChainDynamicDeployments(t *testing.T) {
 						// Deploy the currently indexed contract next
 						// Create a message to represent our contract deployment.
 						msg := core.Message{
-							To:               nil,
-							From:             senders[0],
-							Nonce:            chain.State().GetNonce(senders[0]),
-							Value:            big.NewInt(0),
-							GasLimit:         chain.BlockGasLimit,
-							GasPrice:         big.NewInt(1),
-							GasFeeCap:        big.NewInt(0),
-							GasTipCap:        big.NewInt(0),
-							Data:             contract.InitBytecode,
-							AccessList:       nil,
-							SkipNonceChecks:  false,
-							SkipFromEOACheck: false,
+							To:         nil,
+							From:       senders[0],
+							Nonce:      chain.State().GetNonce(senders[0]),
+							Value:      uint256.NewInt(0),
+							GasLimit:   chain.BlockGasLimit,
+							GasPrice:   uint256.NewInt(1),
+							GasFeeCap:  uint256.NewInt(0),
+							GasTipCap:  uint256.NewInt(0),
+							Data:       contract.InitBytecode,
+							AccessList: nil,
 						}
 
 						// Create a new pending block we'll commit to chain
@@ -351,18 +382,16 @@ func TestChainDeploymentWithArgs(t *testing.T) {
 
 					// Create a message to represent our contract deployment.
 					msg := core.Message{
-						To:               nil,
-						From:             senders[0],
-						Nonce:            chain.State().GetNonce(senders[0]),
-						Value:            big.NewInt(0),
-						GasLimit:         chain.BlockGasLimit,
-						GasPrice:         big.NewInt(1),
-						GasFeeCap:        big.NewInt(0),
-						GasTipCap:        big.NewInt(0),
-						Data:             msgData,
-						AccessList:       nil,
-						SkipNonceChecks:  false,
-						SkipFromEOACheck: false,
+						To:         nil,
+						From:       senders[0],
+						Nonce:      chain.State().GetNonce(senders[0]),
+						Value:      uint256.NewInt(0),
+						GasLimit:   chain.BlockGasLimit,
+						GasPrice:   uint256.NewInt(1),
+						GasFeeCap:  uint256.NewInt(0),
+						GasTipCap:  uint256.NewInt(0),
+						Data:       msgData,
+						AccessList: nil,
 					}
 
 					// Create a new pending block we'll commit to chain
@@ -461,18 +490,16 @@ func TestChainCloning(t *testing.T) {
 
 							// Create a message to represent our contract deployment.
 							msg := core.Message{
-								To:               nil,
-								From:             senders[0],
-								Nonce:            chain.State().GetNonce(senders[0]),
-								Value:            big.NewInt(0),
-								GasLimit:         chain.BlockGasLimit,
-								GasPrice:         big.NewInt(1),
-								GasFeeCap:        big.NewInt(0),
-								GasTipCap:        big.NewInt(0),
-								Data:             contract.InitBytecode,
-								AccessList:       nil,
-								SkipNonceChecks:  false,
-								SkipFromEOACheck: false,
+								To:         nil,
+								From:       senders[0],
+								Nonce:      chain.State().GetNonce(senders[0]),
+								Value:      uint256.NewInt(0),
+								GasLimit:   chain.BlockGasLimit,
+								GasPrice:   uint256.NewInt(1),
+								GasFeeCap:  uint256.NewInt(0),
+								GasTipCap:  uint256.NewInt(0),
+								Data:       contract.InitBytecode,
+								AccessList: nil,
 							}
 
 							// Create a new pending block we'll commit to chain
@@ -556,18 +583,16 @@ func TestChainCallSequenceReplayMatchSimple(t *testing.T) {
 						for i := 0; i < 10; i++ {
 							// Create a message to represent our contract deployment.
 							msg := core.Message{
-								To:               nil,
-								From:             senders[0],
-								Nonce:            chain.State().GetNonce(senders[0]),
-								Value:            big.NewInt(0),
-								GasLimit:         chain.BlockGasLimit,
-								GasPrice:         big.NewInt(1),
-								GasFeeCap:        big.NewInt(0),
-								GasTipCap:        big.NewInt(0),
-								Data:             contract.InitBytecode,
-								AccessList:       nil,
-								SkipNonceChecks:  false,
-								SkipFromEOACheck: false,
+								To:         nil,
+								From:       senders[0],
+								Nonce:      chain.State().GetNonce(senders[0]),
+								Value:      uint256.NewInt(0),
+								GasLimit:   chain.BlockGasLimit,
+								GasPrice:   uint256.NewInt(1),
+								GasFeeCap:  uint256.NewInt(0),
+								GasTipCap:  uint256.NewInt(0),
+								Data:       contract.InitBytecode,
+								AccessList: nil,
 							}
 
 							// Create a new pending block we'll commit to chain
