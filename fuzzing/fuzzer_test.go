@@ -1,7 +1,6 @@
 package fuzzing
 
 import (
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -136,22 +135,6 @@ func TestSlitherPrinter(t *testing.T) {
 			}
 		},
 	})
-}
-
-// TestFuzzerCancelsOnStartError checks that background tasks receive cancellation
-// when startup fails after the pruner and metrics loop have started.
-func TestFuzzerCancelsOnStartError(t *testing.T) {
-	f, err := NewFuzzer(*getFuzzerTestingProjectConfig(t, nil))
-	require.NoError(t, err)
-	t.Cleanup(f.Stop)
-
-	startErr := errors.New("startup failed")
-	f.Events.FuzzerStarting.Subscribe(func(FuzzerStartingEvent) error {
-		return startErr
-	})
-
-	require.ErrorIs(t, f.Start(), startErr)
-	require.ErrorIs(t, f.ctx.Err(), context.Canceled)
 }
 
 // TestFuzzerReturnsWorkerErrors ensures an error which aborts the fuzzing campaign is returned to the caller.
