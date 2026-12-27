@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math/big"
 	"math/rand"
+	"slices"
 
 	"github.com/crytic/medusa/logging/colors"
 
@@ -371,9 +372,10 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 	// request. Additionally, the execution check function will also attempt to add any return data to the value set for
 	// this call sequence. Note that the value set is reset after each call sequence (see the defer section above)
 	executionCheckFunc := func(executedSegment calls.CallSequence) (bool, error) {
-		currentlyExecutedSequence := make(calls.CallSequence, 0, len(acceptedPrefix)+len(executedSegment))
-		currentlyExecutedSequence = append(currentlyExecutedSequence, acceptedPrefix...)
-		currentlyExecutedSequence = append(currentlyExecutedSequence, executedSegment...)
+		currentlyExecutedSequence := executedSegment
+		if len(acceptedPrefix) > 0 {
+			currentlyExecutedSequence = append(slices.Clip(acceptedPrefix), executedSegment...)
+		}
 
 		// Get the last call sequence element that was executed
 		latestCallSequenceElement := currentlyExecutedSequence[len(currentlyExecutedSequence)-1]
@@ -384,6 +386,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		if chain.IsAssumeResult(latestMessageResult.ExecutionResult) {
 			assumptionRejected = true
 			fw.workerMetrics().assumeRejects.Add(1)
+			if utils.CheckContextDone(fw.fuzzer.ctx) {
+				return true, nil
+			}
 
 			maxAssumeRejects := fw.fuzzer.config.Fuzzing.MaxAssumeRejects
 			if maxAssumeRejects > 0 && assumeRejects >= maxAssumeRejects {
@@ -439,6 +444,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 	// base and retry that same sequence depth with a newly generated call.
 	var executedSequence calls.CallSequence
 	for {
+		if utils.CheckContextDone(fw.fuzzer.ctx) {
+			return nil, nil
+		}
 		assumptionRejected = false
 
 		var executedSegment calls.CallSequence
@@ -485,17 +493,28 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 			return nil, fmt.Errorf("could not reset the chain after vm.assume rejected an input: %w", err)
 		}
 
-		acceptedPrefix, err = calls.ExecuteCallSequence(fw.chain, acceptedPrefix)
+		// Rebuild transaction references on fresh elements: a test hook or
+		// coverage entry may still own the original prefix. Stop on the first
+		// cancellation or nondeterministic rejection, before any more calls run.
+		replay := func(i int) (*calls.CallSequenceElement, error) {
+			if i >= len(acceptedPrefix) || utils.CheckContextDone(fw.fuzzer.ctx) {
+				return nil, nil
+			}
+			element := *acceptedPrefix[i]
+			return &element, nil
+		}
+		checkReplay := func(seq calls.CallSequence) (bool, error) {
+			if utils.CheckContextDone(fw.fuzzer.ctx) {
+				return true, nil
+			}
+			if chain.IsAssumeResult(seq[len(seq)-1].ChainReference.MessageResults().ExecutionResult) {
+				return true, fmt.Errorf("an accepted call prefix produced vm.assume(false) when replayed; accepted-prefix calls must be deterministic")
+			}
+			return false, nil
+		}
+		acceptedPrefix, err = calls.ExecuteCallSequenceIteratively(fw.chain, replay, checkReplay)
 		if err != nil {
 			return nil, fmt.Errorf("could not replay the accepted call prefix after vm.assume rejected an input: %w", err)
-		}
-		for _, replayedElement := range acceptedPrefix {
-			if chain.IsAssumeResult(replayedElement.ChainReference.MessageResults().ExecutionResult) {
-				return nil, fmt.Errorf(
-					"an accepted call prefix produced vm.assume(false) when replayed; " +
-						"accepted-prefix calls must be deterministic",
-				)
-			}
 		}
 	}
 
