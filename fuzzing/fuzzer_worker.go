@@ -754,6 +754,12 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 			return true, nil
 		}
 
+		// A shrink callback can request a graceful stop. Give the completion
+		// handler its turn even if this worker is already due for a reset.
+		if utils.CheckContextDone(fw.fuzzer.ctx) {
+			continue
+		}
+
 		// Drain pending shrink requests and publish TestingComplete before
 		// recycling a worker at its reset boundary.
 		if sequencesTested > fw.fuzzer.config.Fuzzing.WorkerResetLimit {

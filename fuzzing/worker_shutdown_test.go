@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/crytic/medusa/fuzzing/calls"
+
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,35 +51,65 @@ func TestConcurrentWorkerShutdown(t *testing.T) {
 
 // TestWorkerShutdownAtReset covers a graceful stop at the last sequence of a worker's lifetime.
 func TestWorkerShutdownAtReset(t *testing.T) {
-	runFuzzerTest(t, &fuzzerSolcFileTest{
-		filePath: "testdata/contracts/optimizations/optimize.sol",
-		configUpdates: func(cfg *config.ProjectConfig) {
-			cfg.Fuzzing.Workers = 1
-			cfg.Fuzzing.WorkerResetLimit = 1
-			cfg.Fuzzing.CallSequenceLength = 1
-			cfg.Fuzzing.TargetContracts = []string{"TestContract"}
-			cfg.Fuzzing.Testing.PropertyTesting.Enabled = false
-			cfg.Fuzzing.Testing.OptimizationTesting.Enabled = false
-			cfg.Slither.UseSlither = false
-		},
-		method: func(f *fuzzerTestContext) {
-			var tested, completed atomic.Int32
-			f.fuzzer.Events.WorkerCreated.Subscribe(func(e FuzzerWorkerCreatedEvent) error {
-				e.Worker.Events.CallSequenceTested.Subscribe(func(FuzzerWorkerCallSequenceTestedEvent) error {
-					if tested.Add(1) == 2 {
-						f.fuzzer.Stop()
+	for _, stopFromShrink := range []bool{false, true} {
+		name := "after test"
+		if stopFromShrink {
+			name = "after shrink"
+		}
+		t.Run(name, func(t *testing.T) {
+			runFuzzerTest(t, &fuzzerSolcFileTest{
+				filePath: "testdata/contracts/optimizations/optimize.sol",
+				configUpdates: func(cfg *config.ProjectConfig) {
+					cfg.Fuzzing.Workers = 1
+					cfg.Fuzzing.WorkerResetLimit = 1
+					cfg.Fuzzing.ShrinkLimit = 1
+					cfg.Fuzzing.Timeout = 30
+					cfg.Fuzzing.CallSequenceLength = 1
+					cfg.Fuzzing.TargetContracts = []string{"TestContract"}
+					cfg.Fuzzing.Testing.PropertyTesting.Enabled = false
+					cfg.Fuzzing.Testing.OptimizationTesting.Enabled = false
+					cfg.Slither.UseSlither = false
+				},
+				method: func(f *fuzzerTestContext) {
+					var tested, completed, shrunk atomic.Int32
+					if stopFromShrink {
+						f.fuzzer.Hooks.CallSequenceTestFuncs = append(f.fuzzer.Hooks.CallSequenceTestFuncs, func(_ *FuzzerWorker, seq calls.CallSequence) ([]ShrinkCallSequenceRequest, error) {
+							if tested.Load() != 1 {
+								return nil, nil
+							}
+							return []ShrinkCallSequenceRequest{{
+								TestName:             "stop on shrink",
+								CallSequenceToShrink: seq,
+								VerifierFunction:     func(*FuzzerWorker, calls.CallSequence) (bool, error) { return false, nil },
+								FinishedCallback: func(*FuzzerWorker, calls.CallSequence, config.VerbosityLevel) error {
+									shrunk.Add(1)
+									f.fuzzer.Stop()
+									return nil
+								},
+							}}, nil
+						})
 					}
-					return nil
-				})
-				e.Worker.Events.TestingComplete.Subscribe(func(FuzzerWorkerTestingCompleteEvent) error {
-					completed.Add(1)
-					return nil
-				})
-				return nil
+					f.fuzzer.Events.WorkerCreated.Subscribe(func(e FuzzerWorkerCreatedEvent) error {
+						e.Worker.Events.CallSequenceTested.Subscribe(func(FuzzerWorkerCallSequenceTestedEvent) error {
+							if tested.Add(1) == 2 && !stopFromShrink {
+								f.fuzzer.Stop()
+							}
+							return nil
+						})
+						e.Worker.Events.TestingComplete.Subscribe(func(FuzzerWorkerTestingCompleteEvent) error {
+							completed.Add(1)
+							return nil
+						})
+						return nil
+					})
+					assert.NoError(f.t, f.fuzzer.Start())
+					assert.EqualValues(f.t, 2, tested.Load())
+					assert.EqualValues(f.t, 1, completed.Load())
+					if stopFromShrink {
+						assert.EqualValues(f.t, 1, shrunk.Load())
+					}
+				},
 			})
-			assert.NoError(f.t, f.fuzzer.Start())
-			assert.EqualValues(f.t, 2, tested.Load())
-			assert.EqualValues(f.t, 1, completed.Load())
-		},
-	})
+		})
+	}
 }
