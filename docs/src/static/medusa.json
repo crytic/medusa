@@ -10,6 +10,7 @@
     "corpusDirectory": "",
     "coverageEnabled": true,
     "coverageFormats": ["html", "lcov"],
+    "coverageExclusions": ["lib/forge-std/**"],
     "revertReporterEnabled": false,
     "targetContracts": [],
     "predeployedContracts": {},
