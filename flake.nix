@@ -27,7 +27,7 @@
           pname = "medusa";
           version = "1.5.1";
           src = ./.;
-          vendorHash = "sha256-dVkyvgLp5BiPPBw4iogsKEn7qu52+iTIjV6VWf7DHj0=";
+          vendorHash = "sha256-gAR/8AOCa5RqthmQxZrOvRF1OXRc49sev/ojDUObHgA=";
           nativeBuildInputs = [
             crytic.packages.${system}.crytic-compile
             crytic.packages.${system}.slither
