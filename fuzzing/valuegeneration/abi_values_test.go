@@ -324,3 +324,34 @@ func TestEncodeABIArgumentToString(t *testing.T) {
 		}
 	}
 }
+
+// TestDecodeJSONArgumentInvalidValues ensures malformed JSON values within arrays and structs are reported as errors.
+func TestDecodeJSONArgumentInvalidValues(t *testing.T) {
+	// Create a fixed-size array type and a struct type.
+	arrayType, err := abi.NewType("uint256[2]", "", nil)
+	assert.NoError(t, err)
+	tupleType, err := abi.NewType("tuple", "", []abi.ArgumentMarshaling{{Name: "x", Type: "uint256"}})
+	assert.NoError(t, err)
+
+	// Verify well-formed values are accepted.
+	_, err = decodeJSONArgument(&arrayType, []any{"1", "2"}, nil)
+	assert.NoError(t, err)
+	_, err = decodeJSONArgument(&tupleType, map[string]any{"x": "1"}, nil)
+	assert.NoError(t, err)
+
+	// Verify arrays with too few or too many elements, and structs with an invalid field, are rejected.
+	invalidValues := []struct {
+		inputType *abi.Type
+		value     any
+	}{
+		{&arrayType, []any{"1"}},
+		{&arrayType, []any{"1", "2", "3"}},
+		{&tupleType, map[string]any{"x": "not an integer"}},
+	}
+	for _, invalid := range invalidValues {
+		assert.NotPanics(t, func() {
+			_, err := decodeJSONArgument(invalid.inputType, invalid.value, nil)
+			assert.Error(t, err)
+		})
+	}
+}

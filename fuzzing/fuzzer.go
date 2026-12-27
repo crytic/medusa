@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crytic/medusa-geth/crypto"
+	"github.com/crytic/medusa-geth/params"
 
 	"github.com/crytic/medusa/fuzzing/executiontracer"
 	"github.com/crytic/medusa/fuzzing/reverts"
@@ -824,9 +825,8 @@ func (f *Fuzzer) deployContract(testChain *chain.TestChain, contract *fuzzerType
 		return nil, fmt.Errorf("initial contract deployment failed for contract \"%v\", error: %v", contractName, err)
 	}
 
-	// Create a message to represent our contract deployment (we let deployments consume the whole block
-	// gas limit rather than use tx gas limit)
-	msg := calls.NewCallMessage(f.deployer, nil, 0, contractBalance, blockGasLimit, nil, nil, nil, msgData)
+	// Give deployments the block budget up to the protocol's total transaction limit.
+	msg := calls.NewCallMessage(f.deployer, nil, 0, contractBalance, min(blockGasLimit, params.MaxTxTotalGas), nil, nil, nil, msgData)
 	msg.FillFromTestChainProperties(testChain)
 
 	// Create a new pending block we'll commit to chain
@@ -1230,9 +1230,12 @@ func (f *Fuzzer) Start() error {
 	}
 
 	// Generate the revert metrics artifacts
-	err = f.revertReporter.BuildArtifacts()
-	if err != nil {
-		f.logger.Error("Failed to write reversion metrics to disk", err)
+	revertReporterErr := f.revertReporter.BuildArtifacts()
+	if revertReporterErr != nil {
+		f.logger.Error("Failed to write reversion metrics to disk", revertReporterErr)
+	}
+	if err == nil {
+		err = revertReporterErr
 	}
 
 	// Return any encountered error.
