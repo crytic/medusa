@@ -306,6 +306,7 @@ func TestCheatCodes(t *testing.T) {
 		"testdata/contracts/cheat_codes/vm/prank.sol",
 		"testdata/contracts/cheat_codes/vm/roll.sol",
 		"testdata/contracts/cheat_codes/vm/roll_permanent.sol",
+		"testdata/contracts/cheat_codes/vm/roll_revert.sol",
 		"testdata/contracts/cheat_codes/vm/start_prank.sol",
 		//"testdata/contracts/cheat_codes/vm/start_prank_delegate.sol", // TODO: Enable when startPrank `delegateCall` flag supported.
 		"testdata/contracts/cheat_codes/vm/store_load.sol",
