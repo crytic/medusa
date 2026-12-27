@@ -54,12 +54,9 @@ type CoverageTracer struct {
 	// nativeTracer is the underlying tracer used to capture EVM execution.
 	nativeTracer *chain.TestChainTracer
 
-	// codeHashCache is a cache for values returned by getContractCoverageMapHash,
-	// so that this expensive calculation doesn't need to be done every opcode.
-	// The [2] array is to differentiate between contract init (0) vs runtime (1),
-	// since init vs runtime produces different results from getContractCoverageMapHash.
-	// The Hash key is a contract's codehash, which uniquely identifies it.
-	codeHashCache [2]map[common.Hash]common.Hash
+	// codeHashCache maps runtime code hashes to coverage identifiers. Creation
+	// frames and foreign scopes may lack a usable code hash and bypass it.
+	codeHashCache map[common.Hash]common.Hash
 
 	// initialContractsSet records the set of contract addresses present in the base chain,
 	// before any contracts are added by test sequences. Only these addresses will be recorded
@@ -98,7 +95,7 @@ func NewCoverageTracer() *CoverageTracer {
 	tracer := &CoverageTracer{
 		coverageMaps:    NewCoverageMaps(),
 		callFrameStates: make([]*coverageTracerCallFrameState, 0),
-		codeHashCache:   [2]map[common.Hash]common.Hash{make(map[common.Hash]common.Hash), make(map[common.Hash]common.Hash)},
+		codeHashCache:   make(map[common.Hash]common.Hash),
 	}
 	nativeTracer := &tracers.Tracer{
 		Hooks: &tracing.Hooks{
@@ -239,30 +236,21 @@ func (t *CoverageTracer) OnOpcode(pc uint64, op byte, gas, cost uint64, scope tr
 		return
 	}
 
-	// We can cast OpContext to ScopeContext because that is the type passed to OnOpcode.
-	scopeContext := scope.(*vm.ScopeContext)
-	code := scopeContext.Contract.Code
-	isCreate := callFrameState.create
-	gethCodeHash := scopeContext.Contract.CodeHash
-
-	cacheArrayKey := 1
-	if isCreate {
-		cacheArrayKey = 0
-	}
-
-	// Obtain our contract coverage map lookup hash.
+	// Resolve the contract only on the first coverage update in this frame.
 	if callFrameState.lookupHash == nil {
-		if isCreate {
-			lookupHash := getContractCoverageMapHash(code, isCreate)
-			callFrameState.lookupHash = &lookupHash
+		contract := vm.ContractFromScope(scope)
+		var lookupHash common.Hash
+		if callFrameState.create || contract == nil || contract.CodeHash == (common.Hash{}) {
+			lookupHash = getContractCoverageMapHash(scope.ContractCode(), callFrameState.create)
 		} else {
-			lookupHash, cacheHit := t.codeHashCache[cacheArrayKey][gethCodeHash]
-			if !cacheHit {
-				lookupHash = getContractCoverageMapHash(code, isCreate)
-				t.codeHashCache[cacheArrayKey][gethCodeHash] = lookupHash
+			var cached bool
+			lookupHash, cached = t.codeHashCache[contract.CodeHash]
+			if !cached {
+				lookupHash = getContractCoverageMapHash(scope.ContractCode(), false)
+				t.codeHashCache[contract.CodeHash] = lookupHash
 			}
-			callFrameState.lookupHash = &lookupHash
 		}
+		callFrameState.lookupHash = &lookupHash
 	}
 
 	// Record coverage for this location in our map.
