@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/crytic/medusa/cmd/exitcodes"
 	"github.com/crytic/medusa/logging/colors"
@@ -156,13 +157,23 @@ func cmdRunFuzz(cmd *cobra.Command, args []string) error {
 		return exitcodes.NewErrorWithExitCode(fuzzErr, exitcodes.ExitCodeHandledError)
 	}
 
-	// Stop our fuzzing on keyboard interrupts
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
-	go func() {
-		<-c
-		fuzzer.Terminate()
-	}()
+	// Buffer one interrupt during setup. Only call Terminate after Start has
+	// initialized both cancellation functions.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(interrupts)
+	done := make(chan struct{})
+	defer close(done)
+	fuzzer.Events.FuzzerStarting.Subscribe(func(fuzzing.FuzzerStartingEvent) error {
+		go func() {
+			select {
+			case <-interrupts:
+				fuzzer.Terminate()
+			case <-done:
+			}
+		}()
+		return nil
+	})
 
 	// Start the fuzzing process with our cancellable context.
 	fuzzErr = fuzzer.Start()
