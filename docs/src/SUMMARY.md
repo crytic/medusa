@@ -22,6 +22,8 @@
 - [CLI Overview](./cli/overview.md)
 - [init](./cli/init.md)
 - [fuzz](./cli/fuzz.md)
+  - [Local MCP server](./cli/mcp.md)
+  - [MCP comparison with Echidna](./cli/mcp_parity.md)
 - [corpus clean](./cli/corpus.md)
 - [completion](./cli/completion.md)
 

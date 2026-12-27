@@ -19,6 +19,15 @@ current working directory.
 medusa fuzz --config myConfig.json
 ```
 
+### `--mcp-port`
+
+Enable the [local MCP server](./mcp.md) on an available port from 1 to 65535. By default, Medusa
+opens no MCP listener. Any process that can reach the loopback port can inspect and stop the campaign.
+
+```shell
+medusa fuzz --mcp-port 8765
+```
+
 ### `--compilation-target`
 
 The `--compilation-target` flag allows you to specify the compilation target. If you are using `crytic-compile`, please review the

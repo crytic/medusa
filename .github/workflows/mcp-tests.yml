@@ -1,0 +1,65 @@
+name: MCP acceptance tests
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - ".github/workflows/mcp-tests.yml"
+      - "tests/mcp/**"
+      - "**/*.go"
+      - "**/*.gohtml"
+      - "go.mod"
+      - "go.sum"
+  push:
+    branches: [master]
+
+concurrency:
+  group: mcp-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mcp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version-file: go.mod
+
+      - uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
+        with:
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: tests/mcp/requirements.txt
+
+      - name: Install solc
+        run: |
+          uv tool install solc-select
+          solc-select use 0.8.28 --always-install
+
+      - name: Build Medusa and run the MCP suite
+        run: bash tests/mcp/run.sh --junitxml="$RUNNER_TEMP/mcp.xml"
+
+      - name: Require both client tests and reject skips
+        run: |
+          python3 - "$RUNNER_TEMP/mcp.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1])
+          if report.find(".//skipped") is not None:
+              sys.exit("MCP tests must run without skips")
+          clients = report.findall(".//testcase[@classname='tests.mcp.test_clients']")
+          required = {"test_codex_rmcp_handshake_replay", "test_python_mcp_sdk_session"}
+          missing = required - {test.get("name") for test in clients}
+          if missing:
+              sys.exit(f"Missing MCP client tests: {sorted(missing)}")
+          PY
