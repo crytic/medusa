@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/crytic/medusa-geth/params"
@@ -147,8 +148,12 @@ func (cb *ContractBalance) UnmarshalJSON(data []byte) error {
 
 	// Scientific notation handling
 	if strings.ContainsAny(s, "eE") {
-		// Parse exactly because a float64 can lose wei above 2^53 (for example, "1e23").
-		d, err := decimal.NewFromString(s)
+		// Keep the existing syntax (including digit separators) and range check.
+		// Never use the rounded float value to determine the amount in wei.
+		if _, err := strconv.ParseFloat(s, 64); err != nil {
+			return fmt.Errorf("error parsing scientific notation while unmarshaling contract balance: %w", err)
+		}
+		d, err := decimal.NewFromString(strings.ReplaceAll(s, "_", ""))
 		if err != nil {
 			return fmt.Errorf("error parsing scientific notation while unmarshaling contract balance: %w", err)
 		}
@@ -157,11 +162,9 @@ func (cb *ContractBalance) UnmarshalJSON(data []byte) error {
 			cb.SetInt64(0)
 			return nil
 		}
-		// Bound expansion to the previous parser's decimal exponent range. The
-		// configuration validator checks the exact uint256 range. A nonzero
+		// Bound negative expansion before checking for a fractional wei. A nonzero
 		// coefficient cannot cancel more decimal places than the input has digits.
-		const maxExponent = 308
-		if d.Exponent() > maxExponent || int64(d.Exponent()) < -int64(len(s)) || !d.IsInteger() {
+		if int64(d.Exponent()) < -int64(len(s)) || !d.IsInteger() {
 			return fmt.Errorf("invalid format for contract balance (scientific notation) while unmarshaling contract balance: %s", s)
 		}
 		cb.Set(d.BigInt())
