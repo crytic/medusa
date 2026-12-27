@@ -539,6 +539,8 @@ func (c *Corpus) PruneSequences(ctx context.Context, chain *chain.TestChain) (in
 		}
 
 		seq := seqs[i]
+		// Let the clone and its replayed blocks be collected after this iteration.
+		seqs[i] = nil
 
 		fetchElementFunc := func(currentIndex int) (*calls.CallSequenceElement, error) {
 			if currentIndex >= len(seq) {

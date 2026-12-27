@@ -1069,6 +1069,9 @@ func (f *Fuzzer) Start() error {
 		f.ctx, f.ctxCancelFunc = context.WithTimeout(f.ctx, time.Duration(f.config.Fuzzing.Timeout)*time.Second)
 	}
 
+	// Cancel background tasks even if startup fails before workers run.
+	defer f.Stop()
+
 	// Start the revert reporter
 	f.revertReporter.Start(f.ctx)
 
