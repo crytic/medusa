@@ -306,7 +306,7 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 		func(tracer *cheatCodeTracer, inputs []any) ([]any, *cheatCodeRawReturnData) {
 			account := inputs[0].(common.Address)
 			code := inputs[1].([]byte)
-			tracer.chain.State().SetCode(account, code)
+			tracer.chain.State().SetCode(account, code, tracing.CodeChangeUnspecified)
 			return nil, nil
 		},
 	)
@@ -356,12 +356,14 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 				// We entered the scope we want to prank, store the original value, patch, and add a hook to restore it
 				// when this frame is exited.
 				prankCallFrame := tracer.CurrentCallFrame()
-				// We can cast OpContext to ScopeContext because that is the type passed to OnOpcode.
-				scopeContext := prankCallFrame.vmScope.(*vm.ScopeContext)
-				original := scopeContext.Caller()
-				scopeContext.Contract.SetCaller(inputs[0].(common.Address))
+				activeContract := vm.ContractFromScope(prankCallFrame.vmScope)
+				if activeContract == nil {
+					return
+				}
+				original := activeContract.Caller()
+				activeContract.SetCaller(inputs[0].(common.Address))
 				prankCallFrame.onFrameExitRestoreHooks.Push(func() {
-					scopeContext.Contract.SetCaller(original)
+					activeContract.SetCaller(original)
 				})
 			})
 			return nil, nil
@@ -377,12 +379,14 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 			cheatCodeCallerFrame := tracer.PreviousCallFrame()
 
 			// Store the original value, patch, and add a hook to restore it when this frame is exited.
-			// We can cast OpContext to ScopeContext because that is the type passed to OnOpcode.
-			scopeContext := cheatCodeCallerFrame.vmScope.(*vm.ScopeContext)
-			original := scopeContext.Caller()
-			scopeContext.Contract.SetCaller(inputs[0].(common.Address))
+			activeContract := vm.ContractFromScope(cheatCodeCallerFrame.vmScope)
+			if activeContract == nil {
+				return nil, cheatCodeRevertData([]byte("prankHere: no active contract"))
+			}
+			original := activeContract.Caller()
+			activeContract.SetCaller(inputs[0].(common.Address))
 			cheatCodeCallerFrame.onFrameExitRestoreHooks.Push(func() {
-				scopeContext.Contract.SetCaller(original)
+				activeContract.SetCaller(original)
 			})
 			return nil, nil
 		},
@@ -467,27 +471,29 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 			// Obtain the call frame to prank
 			prankCallFrame := tracer.CurrentCallFrame()
 
-			// We can cast OpContext to ScopeContext because that is the type passed to OnOpcode.
-			scopeContext := prankCallFrame.vmScope.(*vm.ScopeContext)
+			activeContract := vm.ContractFromScope(prankCallFrame.vmScope)
+			if activeContract == nil {
+				return
+			}
 
 			// Determine if this is a delegatecall.
 			isPrankedDelegateCall := false
 			if prankData.delegateCall {
-				if scopeContext.Contract.Address() != prankCallFrame.vmScope.Address() {
+				if activeContract.Address() != prankCallFrame.vmScope.Address() {
 					isPrankedDelegateCall = true
 				}
 			}
 
 			// Store the original value and spoof our prank address.
-			originalMsgSender := scopeContext.Caller()
-			scopeContext.Contract.SetCaller(prankData.msgSender)
+			originalMsgSender := activeContract.Caller()
+			activeContract.SetCaller(prankData.msgSender)
 
 			// Spoof the CodeAddress if we're pranking a delegatecall now.
-			originalCodeAddress := scopeContext.Contract.Address()
+			originalCodeAddress := activeContract.Address()
 			if isPrankedDelegateCall {
 				// TODO: Prank CodeAddress.
 				_ = originalCodeAddress // remove me (temp to avoid linter warnings)
-				//  This is an addr field in `scopeContext.Contract.self`, which is unexposed in medusa-geth for now.
+				//  This is an addr field in `activeContract.self`, which is unexposed in medusa-geth for now.
 			}
 			// TODO: Spoof tx.origin
 
@@ -504,7 +510,7 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 				}
 
 				// Restore msg.sender and, if delegatecall flag enabled, code address
-				scopeContext.Contract.SetCaller(originalMsgSender)
+				activeContract.SetCaller(originalMsgSender)
 				if isPrankedDelegateCall {
 					// TODO: Restore CodeAddress
 					_ = originalCodeAddress
