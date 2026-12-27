@@ -99,3 +99,25 @@ func TestMarshalBalances(t *testing.T) {
 		}
 	}
 }
+
+// TestTestingConfigPrefixValidation checks empty and overlapping prefixes are rejected.
+func TestTestingConfigPrefixValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		property     []string
+		optimization []string
+	}{
+		{"empty property prefix", []string{""}, []string{"optimize_"}},
+		{"empty optimization prefix", []string{"property_"}, []string{""}},
+		{"property prefix overlaps optimization", []string{"test_"}, []string{"test_optimize_"}},
+		{"optimization prefix overlaps property", []string{"test_property_"}, []string{"test_"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := TestingConfig{
+				PropertyTesting:     PropertyTestingConfig{Enabled: true, TestPrefixes: tc.property},
+				OptimizationTesting: OptimizationTestingConfig{Enabled: true, TestPrefixes: tc.optimization},
+			}
+			require.Error(t, cfg.Validate())
+		})
+	}
+}

@@ -253,10 +253,22 @@ func (testCfg *TestingConfig) Validate() error {
 		}
 	}
 
-	// Validate that prefixes do not overlap
+	// An empty prefix matches every method name, so it would classify
+	// unrelated methods as tests.
+	for _, prefixes := range [][]string{testCfg.PropertyTesting.TestPrefixes, testCfg.OptimizationTesting.TestPrefixes} {
+		for _, prefix := range prefixes {
+			if prefix == "" {
+				return errors.New("project configuration must not specify empty test name prefixes")
+			}
+		}
+	}
+
+	// Validate that prefixes do not overlap: if one is a prefix of the
+	// other, methods matching the longer prefix also match the shorter
+	// one and are binned by whichever type is checked first.
 	for _, prefix := range testCfg.PropertyTesting.TestPrefixes {
 		for _, prefix2 := range testCfg.OptimizationTesting.TestPrefixes {
-			if prefix == prefix2 {
+			if strings.HasPrefix(prefix, prefix2) || strings.HasPrefix(prefix2, prefix) {
 				return errors.New("project configuration must specify unique test name prefixes for property and optimization testing")
 			}
 		}
