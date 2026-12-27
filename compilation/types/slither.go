@@ -84,6 +84,11 @@ func (s *SlitherConfig) getArgs(target string) ([]string, error) {
 // cache if we have not written to the cache already. A SlitherResults data structure is returned.
 // The solcVersion parameter, if non-empty, sets the SOLC_VERSION environment variable to prevent race conditions.
 func (s *SlitherConfig) RunSlither(target string, solcVersion string) (*SlitherResults, error) {
+	return s.runSlither(target, solcVersion, exec.Command)
+}
+
+// runSlither accepts a command factory so tests can exercise the full parsing and cache path.
+func (s *SlitherConfig) runSlither(target, solcVersion string, commandFactory func(string, ...string) *exec.Cmd) (*SlitherResults, error) {
 	// Return early if we do not want to run slither
 	if !s.UseSlither {
 		return nil, nil
@@ -91,6 +96,7 @@ func (s *SlitherConfig) RunSlither(target string, solcVersion string) (*SlitherR
 
 	// Use the cached slither output if it exists
 	var haveCachedResults bool
+	var stderr []byte
 	var out []byte
 	var err error
 	if s.CachePath != "" && !s.OverwriteCache {
@@ -123,7 +129,7 @@ func (s *SlitherConfig) RunSlither(target string, solcVersion string) (*SlitherR
 		}
 
 		// Log the command
-		cmd := exec.Command("slither", args...)
+		cmd := commandFactory("slither", args...)
 		logging.GlobalLogger.Info("Running Slither:\n", cmd.String())
 
 		// Set SOLC_VERSION environment variable if provided
@@ -133,7 +139,7 @@ func (s *SlitherConfig) RunSlither(target string, solcVersion string) (*SlitherR
 
 		// Run slither while keeping diagnostics separate from the JSON output.
 		start := time.Now()
-		out, err = runSlitherCommand(cmd)
+		out, stderr, err = runSlitherCommand(cmd)
 		if err != nil {
 			return nil, err
 		}
@@ -144,6 +150,9 @@ func (s *SlitherConfig) RunSlither(target string, solcVersion string) (*SlitherR
 	var slitherResults SlitherResults
 	err = json.Unmarshal(out, &slitherResults)
 	if err != nil {
+		if len(stderr) > 0 {
+			return nil, fmt.Errorf("could not parse Slither JSON output: %w\nSlither stderr:\n%s", err, stderr)
+		}
 		return nil, err
 	}
 
@@ -167,13 +176,13 @@ func (s *SlitherConfig) RunSlither(target string, solcVersion string) (*SlitherR
 	return &slitherResults, nil
 }
 
-// runSlitherCommand runs Slither and returns only stdout so stderr diagnostics cannot corrupt its JSON output.
-func runSlitherCommand(cmd *exec.Cmd) ([]byte, error) {
-	stdout, _, combined, err := utils.RunCommandWithOutputAndError(cmd)
+// runSlitherCommand keeps diagnostics separate from the JSON stream, even on a successful exit.
+func runSlitherCommand(cmd *exec.Cmd) ([]byte, []byte, error) {
+	stdout, stderr, combined, err := utils.RunCommandWithOutputAndError(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("error while executing slither: %w\n\nCommand Output:\n%s", err, string(combined))
+		return nil, nil, fmt.Errorf("error while executing slither: %w\n\nCommand Output:\n%s", err, string(combined))
 	}
-	return stdout, nil
+	return stdout, stderr, nil
 }
 
 // UnmarshalJSON unmarshals the slither output into a SlitherResults type
