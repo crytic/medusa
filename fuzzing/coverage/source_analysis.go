@@ -140,17 +140,18 @@ func (s *SourceAnalysis) GenerateLCOVReport() string {
 				return file.CumulativeOffsetByLine[i] > byteStart
 			})
 			endLine := sort.Search(len(file.CumulativeOffsetByLine), func(i int) bool {
-				return file.CumulativeOffsetByLine[i] > byteStart+length
+				// The end offset is exclusive. A line starting there belongs to the next span.
+				return file.CumulativeOffsetByLine[i] >= byteStart+length
 			})
 
 			// We are treating any line hit in the definition as a hit for the function.
 			hit := 0
-			for i := startLine; i < endLine; i++ {
+			for i := max(1, startLine); i <= endLine && i <= len(file.Lines); i++ {
 				// index is zero based, line numbers are 1 based
 				if file.Lines[i-1].IsActive && file.Lines[i-1].IsCovered {
 					hit = 1
+					break
 				}
-
 			}
 
 			// TODO: handle fallback, receive, and constructor
