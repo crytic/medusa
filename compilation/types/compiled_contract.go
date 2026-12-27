@@ -162,27 +162,31 @@ func (c *CompiledContract) GetDeploymentMessageData(args []any) ([]byte, error) 
 //
 // If bytecode decoding fails, the function will panic with an appropriate error message.
 func (c *CompiledContract) LinkBytecodes(contractName string, deployedLibraries map[string]common.Address) {
+	if err := c.TryLinkBytecodes(contractName, deployedLibraries); err != nil {
+		panic(err)
+	}
+}
+
+// TryLinkBytecodes links a contract only when both bytecodes can be decoded.
+// Unrelated artifacts with unresolved dependencies can be skipped safely.
+func (c *CompiledContract) TryLinkBytecodes(contractName string, deployedLibraries map[string]common.Address) error {
 	if len(c.LibraryPlaceholders) == 0 {
-		return
+		return nil
 	}
-	c.InitBytecode, c.RuntimeBytecode = getLinkedBytecodes(c.LibraryPlaceholders, c.InitBytecode, c.RuntimeBytecode, deployedLibraries)
-
-	// Decode into hex string
-	initBytecode, err := c.DecodeLinkedInitBytecodeBytes()
+	linked := *c
+	linked.InitBytecode, linked.RuntimeBytecode = getLinkedBytecodes(c.LibraryPlaceholders, c.InitBytecode, c.RuntimeBytecode, deployedLibraries)
+	initBytecode, err := linked.DecodeLinkedInitBytecodeBytes()
 	if err != nil {
-		panic(fmt.Errorf("unable to parse init bytecode for contract %s", contractName))
+		return fmt.Errorf("unable to parse init bytecode for contract %s: %w", contractName, err)
 	}
-
-	// Decode into a hex string
-	runtimeBytecode, err := c.DecodeLinkedRuntimeBytecodeBytes()
+	runtimeBytecode, err := linked.DecodeLinkedRuntimeBytecodeBytes()
 	if err != nil {
-		panic(fmt.Errorf("unable to parse runtime bytecode for contract %s", contractName))
+		return fmt.Errorf("unable to parse runtime bytecode for contract %s: %w", contractName, err)
 	}
 	c.InitBytecode = initBytecode
 	c.RuntimeBytecode = runtimeBytecode
-
-	// Clear the library placeholders map since they've been linked
 	c.LibraryPlaceholders = make(map[string]any)
+	return nil
 }
 
 // ParseBytecodeForPlaceholders analyzes the given bytecode string to identify and extract
