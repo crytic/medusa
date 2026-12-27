@@ -823,7 +823,9 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 
 func (f *Fuzzer) deployContract(testChain *chain.TestChain, contract *fuzzerTypes.Contract, args []any, contractBalance *big.Int, deployedContracts map[string]common.Address) (any, error) {
 	contractName := contract.Name()
-	contract.CompiledContract().LinkBytecodes(contractName, deployedContracts)
+	if err := contract.CompiledContract().TryLinkBytecodes(contractName, deployedContracts); err != nil {
+		return nil, err
+	}
 
 	// Ensure the linked bytecodes are reflected back into the compilation artifacts used later
 	// for coverage analysis and reporting. Without this, the analysis may use unlinked/hex-string
@@ -1215,7 +1217,10 @@ func (f *Fuzzer) Start() error {
 				for sourcePath, sourceArtifact := range f.compilations[i].SourcePathToArtifact {
 					for contractName, contract := range sourceArtifact.Contracts {
 						if len(contract.LibraryPlaceholders) > 0 {
-							contract.LinkBytecodes(contractName, f.deployedLibraries)
+							if linkErr := contract.TryLinkBytecodes(contractName, f.deployedLibraries); linkErr != nil {
+								f.logger.Warn("Skipping unresolved library references during coverage analysis", linkErr)
+								continue
+							}
 							sourceArtifact.Contracts[contractName] = contract
 						}
 					}

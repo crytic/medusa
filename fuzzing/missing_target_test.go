@@ -55,3 +55,33 @@ func TestDeploymentOrderAcrossCompilations(t *testing.T) {
 	})
 	assert.Equal(t, []string{"Setup", "Target"}, f.deploymentOrder)
 }
+
+// TestUnresolvedArtifactReport exercises the final coverage link pass for a partially resolvable graph.
+func TestUnresolvedArtifactReport(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/assertions/assert_immediate.sol",
+		configUpdates: func(cfg *config.ProjectConfig) {
+			cfg.Fuzzing.TargetContracts = []string{"TestContract"}
+			cfg.Fuzzing.Workers = 1
+			cfg.Fuzzing.TestLimit = 1
+			cfg.Fuzzing.Testing.PropertyTesting.Enabled = false
+			cfg.Fuzzing.Testing.OptimizationTesting.Enabled = false
+			cfg.Fuzzing.CoverageFormats = []string{"lcov"}
+			cfg.Slither.UseSlither = false
+		},
+		method: func(fc *fuzzerTestContext) {
+			c := types.NewCompilation()
+			unresolved := "6030__$0123456789012345678901234567890123$__00"
+			c.SourcePathToArtifact["Unrelated.sol"] = types.SourceArtifact{Ast: map[string]any{"absolutePath": "Unrelated.sol", "nodeType": "SourceUnit", "src": "0:21:0", "nodes": []any{}}, Contracts: map[string]types.CompiledContract{
+				"Unrelated": {Kind: types.ContractKindContract, InitBytecode: []byte(unresolved), RuntimeBytecode: []byte(unresolved), LibraryPlaceholders: types.ParseBytecodeForPlaceholders(unresolved)},
+			}}
+			c.SourceIdToPath[0] = "Unrelated.sol"
+			c.SourceCode["Unrelated.sol"] = []byte("contract Unrelated {}")
+			fc.fuzzer.AddCompilationTargets([]types.Compilation{*c})
+			assert.NotPanics(fc.t, func() {
+				assert.NoError(fc.t, fc.fuzzer.Start())
+				assert.FileExists(fc.t, "crytic-export/coverage/lcov.info")
+			})
+		},
+	})
+}
