@@ -46,6 +46,10 @@ type Corpus struct {
 	// are executed to check for test failures.
 	unexecutedCallSequences []calls.CallSequence
 
+	// unexecutedCallSequenceCount mirrors len(unexecutedCallSequences), so workers can check whether any are left
+	// without taking callSequencesLock.
+	unexecutedCallSequenceCount atomic.Int64
+
 	// mutationTargetSequenceChooser is a provider that allows for weighted random selection of callSequences. If a
 	// call sequence was not found to be compatible with this run, it is not added to the chooser.
 	mutationTargetSequenceChooser *randomutils.WeightedRandomChooser[calls.CallSequence]
@@ -188,6 +192,7 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 	// Initialize our call sequence structures.
 	c.mutationTargetSequenceChooser = randomutils.NewWeightedRandomChooser[calls.CallSequence]()
 	c.unexecutedCallSequences = make([]calls.CallSequence, 0)
+	c.unexecutedCallSequenceCount.Store(0)
 
 	// Create a coverage tracer to track coverage across all blocks.
 	c.coverageMaps = coverage.NewCoverageMaps()
@@ -259,6 +264,8 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequenceFileData.data)
 	}
 
+	c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
+
 	// This value will increment as call sequences in the corpus are executed and marked as valid.
 	c.validCallSequences.Store(0)
 
@@ -278,7 +285,7 @@ func (c *Corpus) CallSequenceEntryCount() (int, int) {
 
 // InitializingCorpus returns true if the corpus is still initializing, false otherwise.
 func (c *Corpus) InitializingCorpus() bool {
-	return len(c.unexecutedCallSequences) > 0
+	return c.unexecutedCallSequenceCount.Load() > 0
 }
 
 // ActiveMutableSequenceCount returns the count of call sequences recorded in the corpus which have been validated
@@ -449,7 +456,7 @@ func (c *Corpus) ValidCallSequences() uint64 {
 func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
 	// Prior to thread locking, if we have no un-executed call sequences, quit.
 	// This is a speed optimization, as thread locking on a central component affects performance.
-	if len(c.unexecutedCallSequences) == 0 {
+	if c.unexecutedCallSequenceCount.Load() == 0 {
 		return nil
 	}
 
@@ -466,6 +473,7 @@ func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
 	// Otherwise obtain the first item and remove it from the slice.
 	firstSequence := c.unexecutedCallSequences[0]
 	c.unexecutedCallSequences = c.unexecutedCallSequences[1:]
+	c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
 
 	// Return the first sequence
 	return &firstSequence
