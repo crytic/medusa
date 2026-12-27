@@ -45,5 +45,9 @@ func NewBlock(header *types.Header) *Block {
 			header.Coinbase,
 		),
 	}
+	if header.SlotNumber != nil {
+		slot := *header.SlotNumber
+		block.BaseContext.SlotNumber = &slot
+	}
 	return block
 }
