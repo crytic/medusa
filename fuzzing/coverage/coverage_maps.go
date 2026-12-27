@@ -168,7 +168,7 @@ func (cm *CoverageMaps) Update(coverageMaps *CoverageMaps) (bool, error) {
 				}
 			} else {
 				mapsByAddress[codeAddress] = coverageMapToMerge
-				coverageChanged = coverageMapToMerge.executedMarkers != nil
+				coverageChanged = coverageChanged || len(coverageMapToMerge.executedMarkers) > 0
 			}
 		}
 	}
