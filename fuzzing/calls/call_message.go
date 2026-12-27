@@ -187,21 +187,34 @@ func (m *CallMessage) Clone() (*CallMessage, error) {
 		}
 	}
 
+	cloneInt := func(n *big.Int) *big.Int {
+		if n == nil {
+			return nil
+		}
+		return new(big.Int).Set(n)
+	}
 	// Create a message with the same data copied over.
 	clone := &CallMessage{
 		From:             m.From,
-		To:               m.To, // this value should be read-only, so we re-use it rather than cloning.
+		To:               m.To,
 		Nonce:            m.Nonce,
-		Value:            new(big.Int).Set(m.Value),
+		Value:            cloneInt(m.Value),
 		GasLimit:         m.GasLimit,
-		GasPrice:         new(big.Int).Set(m.GasPrice),
-		GasFeeCap:        new(big.Int).Set(m.GasFeeCap),
-		GasTipCap:        new(big.Int).Set(m.GasTipCap),
+		GasPrice:         cloneInt(m.GasPrice),
+		GasFeeCap:        cloneInt(m.GasFeeCap),
+		GasTipCap:        cloneInt(m.GasTipCap),
 		Data:             slices.Clone(m.Data),
 		DataAbiValues:    clonedAbiValues,
-		AccessList:       m.AccessList,
+		AccessList:       slices.Clone(m.AccessList),
 		SkipFromEOACheck: m.SkipFromEOACheck,
 		SkipNonceChecks:  m.SkipNonceChecks,
+	}
+	if m.To != nil {
+		to := *m.To
+		clone.To = &to
+	}
+	for i := range clone.AccessList {
+		clone.AccessList[i].StorageKeys = slices.Clone(m.AccessList[i].StorageKeys)
 	}
 	return clone, nil
 }
