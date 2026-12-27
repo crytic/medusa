@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"maps"
 	"math/big"
 
 	"github.com/crytic/medusa-geth/common"
@@ -241,5 +242,5 @@ func (t *cheatCodeTracer) CaptureTxEndSetAdditionalResults(results *types.Messag
 	// Add our revert operations we collected for this transaction.
 	results.OnRevertHookFuncs = append(results.OnRevertHookFuncs, t.results.onChainRevertHooks...)
 	// Add the labels so that each transaction has access to it.
-	results.AdditionalResults[labelsKey] = t.chain.Labels
+	results.AdditionalResults[labelsKey] = maps.Clone(t.chain.Labels)
 }
