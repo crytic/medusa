@@ -65,8 +65,8 @@ func (e *EventEmitter[T]) Publish(event T) error {
 		}
 	}
 
-	// Determine the event type
-	eventType := reflect.TypeOf(event)
+	// SubscribeAny registers the declared type, even when event is a nil interface.
+	eventType := e.EventType()
 
 	// Acquire a thread lock when fetching our global event handlers to avoid concurrent access panics.
 	globalEventHandlersLock.RLock()

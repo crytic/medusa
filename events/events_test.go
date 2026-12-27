@@ -105,3 +105,13 @@ func TestConcurrentGlobalSubscriptions(t *testing.T) {
 	assert.NoError(t, emitter.Publish(event{}))
 	assert.EqualValues(t, 32, calls.Load())
 }
+
+// TestPublishNilInterface uses the declared interface type for global subscriptions.
+func TestPublishNilInterface(t *testing.T) {
+	type notification interface{ Notify() }
+	var emitter EventEmitter[notification]
+	called := false
+	SubscribeAny(func(n notification) error { called = n == nil; return nil })
+	assert.NoError(t, emitter.Publish(nil))
+	assert.True(t, called)
+}
