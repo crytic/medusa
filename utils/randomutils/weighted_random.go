@@ -106,7 +106,13 @@ func (c *WeightedRandomChooser[T]) Choose() (*T, error) {
 	defer c.randomProviderLock.Unlock()
 
 	// Randomly select a position in [0, total weight), which will determine which item to return.
-	selectedWeightPosition := new(big.Int).Rand(c.randomProvider, c.totalWeight)
+	var position big.Int
+	var selectedWeightPosition *big.Int
+	if c.totalWeight.IsInt64() && c.totalWeight.Sign() > 0 {
+		selectedWeightPosition = position.SetInt64(c.randomProvider.Int63n(c.totalWeight.Int64()))
+	} else {
+		selectedWeightPosition = position.Rand(c.randomProvider, c.totalWeight)
+	}
 
 	// Loop for each item
 	for _, choice := range c.Choices {
