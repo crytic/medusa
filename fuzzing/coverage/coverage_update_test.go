@@ -14,7 +14,8 @@ func TestCoverageMergeFlag(t *testing.T) {
 	incoming := NewCoverageMaps()
 	_, err := incoming.UpdateAt(common.Address{1}, hash, 42)
 	require.NoError(t, err)
-	// Frames without executed markers may be visited before or after the hit.
+	// Exercise a defensive case by constructing entries that UpdateAt normally
+	// populates immediately. They may be visited before or after the hit.
 	for i := 2; i <= 16; i++ {
 		incoming.maps[hash][common.Address{byte(i)}] = newContractCoverageMap()
 	}
@@ -26,6 +27,7 @@ func TestCoverageMergeFlag(t *testing.T) {
 	}
 	empty := NewCoverageMaps()
 	empty.maps[hash] = map[common.Address]*ContractCoverageMap{{2}: newContractCoverageMap()}
+	empty.maps[hash][common.Address{3}] = &ContractCoverageMap{executedMarkers: make(map[uint64]uint64)}
 	changed, err := NewCoverageMaps().Update(empty)
 	require.NoError(t, err)
 	require.False(t, changed)
