@@ -167,25 +167,32 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 	contract.addMethod(
 		"fee", abi.Arguments{{Type: typeUint256}}, abi.Arguments{},
 		func(tracer *cheatCodeTracer, inputs []any) ([]any, *cheatCodeRawReturnData) {
-			// Capture the original value
-			original := new(big.Int).Set(tracer.chain.pendingBlockContext.BaseFee)
+			// Capture the original values independently because the active EVM
+			// context and pending header may start with different base fees.
+			originalContextBaseFee := new(big.Int).Set(tracer.chain.pendingBlockContext.BaseFee)
+			var originalHeaderBaseFee *big.Int
+			if tracer.chain.pendingBlock != nil {
+				originalHeaderBaseFee = new(big.Int).Set(tracer.chain.pendingBlock.Header.BaseFee)
+			}
 
 			// Update the pending block context and pending block's base fee
 			// The block context will reflect the base fee change in the current EVM context
 			// And the pending block will allow for the base fee to reflect
 			// permanently for the remainder of the chain.
 			tracer.chain.pendingBlockContext.BaseFee.Set(inputs[0].(*big.Int))
-			tracer.chain.pendingBlock.Header.BaseFee.Set(inputs[0].(*big.Int))
+			if tracer.chain.pendingBlock != nil {
+				tracer.chain.pendingBlock.Header.BaseFee.Set(inputs[0].(*big.Int))
+			}
 
 			// If the transaction reverts, we will restore the original base fee
 			tracer.CurrentCallFrame().onChainRevertRestoreHooks.Push(func() {
 				// The fee's effect will naturally revert if the chain reverts. Thus, we only want to handle the
 				// case if the transaction that called fee reverts (which is why we have the nil checks).
 				if tracer.chain.pendingBlockContext != nil {
-					tracer.chain.pendingBlockContext.BaseFee.Set(original)
+					tracer.chain.pendingBlockContext.BaseFee.Set(originalContextBaseFee)
 				}
-				if tracer.chain.pendingBlock != nil {
-					tracer.chain.pendingBlock.Header.BaseFee.Set(original)
+				if tracer.chain.pendingBlock != nil && originalHeaderBaseFee != nil {
+					tracer.chain.pendingBlock.Header.BaseFee.Set(originalHeaderBaseFee)
 				}
 			})
 			return nil, nil
