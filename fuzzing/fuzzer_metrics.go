@@ -28,6 +28,9 @@ type fuzzerWorkerMetrics struct {
 	// callsTested is the amount of transactions/calls the fuzzer executed and ran tests against.
 	callsTested atomic.Uint64
 
+	// assumeRejects is the amount of fuzz inputs rejected by vm.assume.
+	assumeRejects atomic.Uint64
+
 	// revertMetricsChan is the channel for sending revert metrics updates to the revert reporter.
 	// Note that the channel can be nil here if revert metrics are not enabled
 	revertMetricsChan chan reverts.RevertMetricsUpdate
@@ -82,6 +85,11 @@ func (m *FuzzerMetrics) SequencesTested() *big.Int {
 // CallsTested returns the amount of transactions/calls the fuzzer executed and ran tests against.
 func (m *FuzzerMetrics) CallsTested() *big.Int {
 	return m.sum(func(w *fuzzerWorkerMetrics) *atomic.Uint64 { return &w.callsTested })
+}
+
+// AssumeRejects returns the number of fuzz inputs rejected by vm.assume across all workers.
+func (m *FuzzerMetrics) AssumeRejects() *big.Int {
+	return m.sum(func(w *fuzzerWorkerMetrics) *atomic.Uint64 { return &w.assumeRejects })
 }
 
 // GasUsed returns the amount of gas used by calls the fuzzer executed and ran tests against.
