@@ -111,7 +111,9 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 			// And the pending block time will allow for the new time to reflect
 			// permanently for the remainder of the chain's existence.
 			tracer.chain.pendingBlockContext.Time = newTime.Uint64()
-			tracer.chain.pendingBlock.Header.Time = newTime.Uint64()
+			if tracer.chain.pendingBlock != nil {
+				tracer.chain.pendingBlock.Header.Time = newTime.Uint64()
+			}
 
 			// If the transaction reverts, we will restore the original time
 			tracer.CurrentCallFrame().onChainRevertRestoreHooks.Push(func() {
@@ -144,7 +146,9 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 			// And the pending block number will allow for the number to reflect
 			// permanently for the remainder of the chain.
 			tracer.chain.pendingBlockContext.BlockNumber.Set(newBlockNumber)
-			tracer.chain.pendingBlock.Header.Number.Set(newBlockNumber)
+			if tracer.chain.pendingBlock != nil {
+				tracer.chain.pendingBlock.Header.Number.Set(newBlockNumber)
+			}
 
 			// If the transaction reverts, we will restore the original block number
 			tracer.CurrentCallFrame().onChainRevertRestoreHooks.Push(func() {
@@ -241,7 +245,9 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 			// And the pending block will allow for the coinbase change to reflect
 			// permanently for the remainder of the chain.
 			tracer.chain.pendingBlockContext.Coinbase = inputs[0].(common.Address)
-			tracer.chain.pendingBlock.Header.Coinbase = inputs[0].(common.Address)
+			if tracer.chain.pendingBlock != nil {
+				tracer.chain.pendingBlock.Header.Coinbase = inputs[0].(common.Address)
+			}
 
 			// If the transaction reverts, we will restore the original base fee
 			tracer.CurrentCallFrame().onChainRevertRestoreHooks.Push(func() {
