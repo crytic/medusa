@@ -253,10 +253,18 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 	totalSequences := len(c.callSequenceFiles.files) + len(c.testResultSequenceFiles.files)
 	c.unexecutedCallSequences = make([]calls.CallSequence, 0, totalSequences)
 	for _, sequenceFileData := range c.testResultSequenceFiles.files {
-		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequenceFileData.data)
+		sequence, err := corpusOwnedCopy(sequenceFileData.data)
+		if err != nil {
+			return err
+		}
+		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequence)
 	}
 	for _, sequenceFileData := range c.callSequenceFiles.files {
-		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequenceFileData.data)
+		sequence, err := corpusOwnedCopy(sequenceFileData.data)
+		if err != nil {
+			return err
+		}
+		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequence)
 	}
 
 	// This value will increment as call sequences in the corpus are executed and marked as valid.
@@ -305,7 +313,22 @@ func (c *Corpus) RandomMutationTargetSequence() (calls.CallSequence, error) {
 	return seq.Clone()
 }
 
-// addCallSequence adds a call sequence to the corpus in a given corpus directory.
+// corpusOwnedCopy returns a copy of the provided call sequence for the corpus to keep. The caller keeps using and
+// changing its own sequence (e.g. shrinking rewrites its nonces), so the corpus must not share elements with it. The
+// copy also drops execution results, which the corpus never reads and which would keep executed blocks in memory.
+func corpusOwnedCopy(sequence calls.CallSequence) (calls.CallSequence, error) {
+	clonedSequence, err := sequence.Clone()
+	if err != nil {
+		return nil, err
+	}
+	for _, element := range clonedSequence {
+		element.ChainReference = nil
+		element.ExecutionTrace = nil
+	}
+	return clonedSequence, nil
+}
+
+// addCallSequence adds a copy of a call sequence to the corpus in a given corpus directory.
 // Returns an error, if one occurs.
 func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int, flushImmediately bool) error {
 	added, err := c.addCallSequenceLocked(sequenceFiles, sequence, useInMutations, mutationChooserWeight)
@@ -345,6 +368,12 @@ func (c *Corpus) addCallSequenceLocked(sequenceFiles *corpusDirectory[calls.Call
 		if bytes.Equal(existingSeqHash[:], seqHash[:]) {
 			return false, nil
 		}
+	}
+
+	// Keep our own copy of the sequence, so later changes by the caller do not affect the corpus.
+	sequence, err = corpusOwnedCopy(sequence)
+	if err != nil {
+		return false, err
 	}
 
 	// Update our corpus directory with the new entry.
@@ -426,7 +455,12 @@ func (c *Corpus) MarkCallSequenceForMutation(sequence calls.CallSequence, mutati
 		mutationChooserWeight = big.NewInt(1)
 	}
 
-	// Unclear whether a lock is needed but might as well be safe
+	// Keep our own copy of the sequence, so later changes by the caller do not affect the corpus.
+	sequence, err := corpusOwnedCopy(sequence)
+	if err != nil {
+		return err
+	}
+
 	c.callSequencesLock.Lock()
 	defer c.callSequencesLock.Unlock()
 
@@ -470,6 +504,7 @@ func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
 
 	// Otherwise obtain the first item and remove it from the slice.
 	firstSequence := c.unexecutedCallSequences[0]
+	c.unexecutedCallSequences[0] = nil // Release the popped copy before the worker attaches execution results.
 	c.unexecutedCallSequences = c.unexecutedCallSequences[1:]
 
 	// Return the first sequence
