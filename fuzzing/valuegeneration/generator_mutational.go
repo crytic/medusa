@@ -334,8 +334,8 @@ var stringMutationMethods = []func(*MutationalValueGenerator, string, ...string)
 		}
 
 		// Otherwise we insert it into a random position in the string.
-		i := g.randomProvider.Intn(len(s))
-		return s[:i] + c + s[i+1:]
+		i := g.randomProvider.Intn(len(s) + 1)
+		return s[:i] + c + s[i:]
 	},
 	// Remove a random character
 	func(g *MutationalValueGenerator, s string, inputs ...string) string {
