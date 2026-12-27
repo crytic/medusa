@@ -147,7 +147,7 @@ func MakeDirectory(dirToMake string) error {
 
 	// dirToMake is a file, throw an error accordingly
 	if !dirInfo.IsDir() {
-		return fmt.Errorf("there is a file with the same name as %s", dirInfo)
+		return fmt.Errorf("there is a file with the same name as %s", dirToMake)
 	}
 
 	// Directory already exists, good to go
