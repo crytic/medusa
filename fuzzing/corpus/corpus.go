@@ -273,7 +273,7 @@ func (c *Corpus) CoverageMaps() *coverage.CoverageMaps {
 // CallSequenceEntryCount returns the total number of call sequences that increased coverage and also any test results
 // that led to a failure.
 func (c *Corpus) CallSequenceEntryCount() (int, int) {
-	return len(c.callSequenceFiles.files), len(c.testResultSequenceFiles.files)
+	return c.callSequenceFiles.count(), c.testResultSequenceFiles.count()
 }
 
 // InitializingCorpus returns true if the corpus is still initializing, false otherwise.
