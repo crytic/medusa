@@ -95,10 +95,10 @@ func MoveFile(sourcePath string, targetPath string) error {
 
 	// If the path refers to a directory, return an error
 	if sourceInfo.IsDir() {
-		return fmt.Errorf("could not copy file from '%s' to '%s' because the source path refers to a directory", sourcePath, targetPath)
+		return fmt.Errorf("could not move file from '%s' to '%s' because the source path refers to a directory", sourcePath, targetPath)
 	}
 
-	// Ensure the existence of the directory we wish to copy to.
+	// Ensure the destination directory exists.
 	targetDirectory := filepath.Dir(targetPath)
 	err = os.MkdirAll(targetDirectory, 0777)
 	if err != nil {
