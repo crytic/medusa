@@ -308,13 +308,29 @@ func (c *Corpus) RandomMutationTargetSequence() (calls.CallSequence, error) {
 // addCallSequence adds a call sequence to the corpus in a given corpus directory.
 // Returns an error, if one occurs.
 func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int, flushImmediately bool) error {
+	added, err := c.addCallSequenceLocked(sequenceFiles, sequence, useInMutations, mutationChooserWeight)
+	if err != nil || !added {
+		return err
+	}
+
+	// Flush changes to disk if requested. This is done after unlocking, as flushing will lock on its own.
+	if flushImmediately {
+		return c.Flush()
+	}
+	return nil
+}
+
+// addCallSequenceLocked performs the part of addCallSequence which modifies the call sequence lists.
+// Returns a boolean indicating whether the sequence was added (false if it was a duplicate), and an error if one occurs.
+func (c *Corpus) addCallSequenceLocked(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int) (bool, error) {
 	// Acquire a thread lock during modification of call sequence lists.
 	c.callSequencesLock.Lock()
+	defer c.callSequencesLock.Unlock()
 
 	// Check if call sequence has been added before, if so, exit without any action.
 	seqHash, err := sequence.Hash()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// Verify no existing corpus item hash this same hash.
@@ -322,14 +338,12 @@ func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequen
 		// Calculate the existing sequence hash
 		existingSeqHash, err := existingSeq.data.Hash()
 		if err != nil {
-			c.callSequencesLock.Unlock()
-			return err
+			return false, err
 		}
 
 		// Verify it is unique, if it is not, we quit immediately to avoid duplicate sequences being added.
 		if bytes.Equal(existingSeqHash[:], seqHash[:]) {
-			c.callSequencesLock.Unlock()
-			return nil
+			return false, nil
 		}
 	}
 
@@ -337,7 +351,7 @@ func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequen
 	fileName := fmt.Sprintf("%v-%v.json", time.Now().UnixNano(), uuid.New().String())
 	err = sequenceFiles.addFile(fileName, sequence)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// If we want to use this sequence in mutations and initialized a chooser, add our call sequence item to it.
@@ -347,16 +361,7 @@ func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequen
 		}
 		c.mutationTargetSequenceChooser.AddChoices(randomutils.NewWeightedRandomChoice(sequence, mutationChooserWeight))
 	}
-
-	// Unlock now, as flushing will lock on its own.
-	c.callSequencesLock.Unlock()
-
-	// Flush changes to disk if requested.
-	if flushImmediately {
-		return c.Flush()
-	} else {
-		return nil
-	}
+	return true, nil
 }
 
 // AddTestResultCallSequence adds a call sequence recorded to the corpus due to a test case provider flagging it to be
