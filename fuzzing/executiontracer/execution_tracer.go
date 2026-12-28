@@ -1,6 +1,7 @@
 package executiontracer
 
 import (
+	"maps"
 	"math/big"
 	"slices"
 
@@ -140,6 +141,10 @@ func (t *ExecutionTracer) OnTxEnd(receipt *coretypes.Receipt, err error) {
 	// that time.
 	if err != nil || receipt == nil {
 		return
+	}
+	// Keep labels added during this transaction and freeze the trace before later calls can rename them.
+	if t.trace != nil {
+		t.trace.labels = maps.Clone(t.trace.labels)
 	}
 	t.traceMap[receipt.TxHash] = t.trace
 }

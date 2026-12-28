@@ -32,6 +32,9 @@ type CallSequenceGenerator struct {
 	// returned when calling PopSequenceElement.
 	fetchIndex int
 
+	// replayingTestResult distinguishes a saved failure from a coverage-only seed.
+	replayingTestResult bool
+
 	// prefetchModifyCallFunc describes the method to use to mutate the next indexed call sequence element, prior
 	// to its fetching by PopSequenceElement.
 	prefetchModifyCallFunc PrefetchModifyCallFunc
@@ -39,6 +42,10 @@ type CallSequenceGenerator struct {
 	// mutationStrategyChooser is a weighted random selector of functions that prepare the CallSequenceGenerator with
 	// a baseSequence derived from corpus entries.
 	mutationStrategyChooser *randomutils.WeightedRandomChooser[CallSequenceGeneratorMutationStrategy]
+
+	// replayingCorpusSequence indicates whether the current sequence is a corpus call sequence being replayed as it
+	// is, rather than a new or mutated one. A replayed sequence keeps the call fields it was saved with.
+	replayingCorpusSequence bool
 }
 
 // CallSequenceGeneratorConfig defines the configuration for a CallSequenceGenerator to be created and used by a
@@ -195,12 +202,15 @@ func (g *CallSequenceGenerator) InitializeNextSequence() (bool, error) {
 	g.baseSequence = make(calls.CallSequence, g.worker.fuzzer.config.Fuzzing.CallSequenceLength)
 	g.fetchIndex = 0
 	g.prefetchModifyCallFunc = nil
+	g.replayingCorpusSequence = false
 
 	// Check if there are any previously un-executed corpus call sequences. If there are, the fuzzer should execute
 	// those first.
-	unexecutedSequence := g.worker.fuzzer.corpus.UnexecutedCallSequence()
+	unexecutedSequence, savedResult := g.worker.fuzzer.corpus.NextReplay()
+	g.replayingTestResult = savedResult
 	if unexecutedSequence != nil {
 		g.baseSequence = *unexecutedSequence
+		g.replayingCorpusSequence = true
 		return false, nil
 	}
 
@@ -265,8 +275,7 @@ func (g *CallSequenceGenerator) PopSequenceElement() (*calls.CallSequenceElement
 	}
 
 	// Update the element with the current nonce for the associated chain only if we are not replaying a corpus sequence.
-	// TODO: This feels a little hacky
-	if !g.worker.fuzzer.corpus.InitializingCorpus() {
+	if !g.replayingCorpusSequence {
 		element.Call.FillFromTestChainProperties(g.worker.chain)
 	}
 
@@ -274,6 +283,18 @@ func (g *CallSequenceGenerator) PopSequenceElement() (*calls.CallSequenceElement
 	g.baseSequence[g.fetchIndex] = element
 	g.fetchIndex++
 	return element, nil
+}
+
+// RejectLastSequenceElement removes the most recently fetched element and rewinds the generator so that the same
+// sequence depth will receive a newly generated element on the next call to PopSequenceElement.
+func (g *CallSequenceGenerator) RejectLastSequenceElement() error {
+	if g.fetchIndex == 0 {
+		return fmt.Errorf("cannot reject a call sequence element before one has been fetched")
+	}
+
+	g.fetchIndex--
+	g.baseSequence[g.fetchIndex] = nil
+	return nil
 }
 
 // generateNewElement generates a new call sequence element which targets a method in a contract

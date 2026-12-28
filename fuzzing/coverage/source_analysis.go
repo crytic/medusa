@@ -133,24 +133,15 @@ func (s *SourceAnalysis) GenerateLCOVReport() string {
 		// FN:<line number>,<function name>
 		// FNDA:<execution count>,<function name>
 		for _, fn := range file.Functions {
-			byteStart := types.GetSrcMapStart(fn.Src)
-			length := types.GetSrcMapLength(fn.Src)
-
-			startLine := sort.Search(len(file.CumulativeOffsetByLine), func(i int) bool {
-				return file.CumulativeOffsetByLine[i] > byteStart
-			})
-			endLine := sort.Search(len(file.CumulativeOffsetByLine), func(i int) bool {
-				return file.CumulativeOffsetByLine[i] > byteStart+length
-			})
-
 			// We are treating any line hit in the definition as a hit for the function.
+			lines := file.functionLines(fn)
+			if lines.Start == 0 {
+				continue
+			}
+			startLine := lines.Start
 			hit := 0
-			for i := startLine; i < endLine; i++ {
-				// index is zero based, line numbers are 1 based
-				if file.Lines[i-1].IsActive && file.Lines[i-1].IsCovered {
-					hit = 1
-				}
-
+			if file.anyLineCovered(lines, false) {
+				hit = 1
 			}
 
 			// TODO: handle fallback, receive, and constructor
@@ -246,11 +237,11 @@ func GetUniquePCsCount(compilations []types.Compilation, coverageMaps *CoverageM
 					continue
 				}
 				// Obtain coverage map data for this contract.
-				initCoverageMapData, err := coverageMaps.GetContractCoverageMap(contract.InitBytecode, true)
+				initCoverageMapData, err := coverageMaps.GetCompiledContractCoverageMap(&contract, true)
 				if err != nil {
 					return 0, fmt.Errorf("could not perform source code analysis due to error fetching init coverage map data: %v", err)
 				}
-				runtimeCoverageMapData, err := coverageMaps.GetContractCoverageMap(contract.RuntimeBytecode, false)
+				runtimeCoverageMapData, err := coverageMaps.GetCompiledContractCoverageMap(&contract, false)
 				if err != nil {
 					return 0, fmt.Errorf("could not perform source code analysis due to error fetching runtime coverage map data: %v", err)
 				}
@@ -290,9 +281,12 @@ func AnalyzeSourceCoverage(compilations []types.Compilation, coverageMaps *Cover
 			if err != nil {
 				return nil, fmt.Errorf("could not encode AST from sources: %v", err)
 			}
-			err = json.Unmarshal(b, &ast)
-			if err != nil {
-				return nil, fmt.Errorf("could not parse AST from sources: %v", err)
+			// Crytic Compile may include contract bytecode and cached text without a source AST.
+			// The campaign can still report line coverage, with no named functions for this file.
+			if !bytes.Equal(b, []byte("null")) {
+				if err := json.Unmarshal(b, &ast); err != nil {
+					return nil, fmt.Errorf("could not parse AST from sources: %v", err)
+				}
 			}
 
 			for _, node := range ast.Nodes {
@@ -339,11 +333,11 @@ func AnalyzeSourceCoverage(compilations []types.Compilation, coverageMaps *Cover
 					continue
 				}
 				// Obtain coverage map data for this contract.
-				initCoverageMapData, err := coverageMaps.GetContractCoverageMap(contract.InitBytecode, true)
+				initCoverageMapData, err := coverageMaps.GetCompiledContractCoverageMap(&contract, true)
 				if err != nil {
 					return nil, fmt.Errorf("could not perform source code analysis due to error fetching init coverage map data: %v", err)
 				}
-				runtimeCoverageMapData, err := coverageMaps.GetContractCoverageMap(contract.RuntimeBytecode, false)
+				runtimeCoverageMapData, err := coverageMaps.GetCompiledContractCoverageMap(&contract, false)
 				if err != nil {
 					return nil, fmt.Errorf("could not perform source code analysis due to error fetching runtime coverage map data: %v", err)
 				}

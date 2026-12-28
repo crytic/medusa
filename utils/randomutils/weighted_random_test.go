@@ -36,3 +36,26 @@ func TestWeightedRandomChooserReachesAllChoices(t *testing.T) {
 		}
 	}
 }
+
+// TestConcurrentChoiceUpdates exercises the read paths while a second choice comes and goes.
+func TestConcurrentChoiceUpdates(t *testing.T) {
+	t.Parallel()
+	chooser := NewWeightedRandomChooser[int]()
+	chooser.AddChoices(NewWeightedRandomChoice(1, big.NewInt(1)))
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 1000 {
+			chooser.AddChoices(NewWeightedRandomChoice(2, big.NewInt(1)))
+			chooser.RemoveChoices(map[int]bool{1: true})
+		}
+	})
+	for range 1000 {
+		assert.Contains(t, []int{1, 2}, chooser.ChoiceCount())
+		choice, err := chooser.Choose()
+		if assert.NoError(t, err) {
+			assert.Contains(t, []int{1, 2}, *choice)
+		}
+	}
+	wg.Wait()
+	assert.Equal(t, 1, chooser.ChoiceCount())
+}

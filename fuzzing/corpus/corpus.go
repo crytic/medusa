@@ -34,6 +34,9 @@ type Corpus struct {
 	// coverageMaps describes the total code coverage known to be achieved across all corpus call sequences.
 	coverageMaps *coverage.CoverageMaps
 
+	// runtimeBytecodeResolver is shared by corpus initialization and pruning tracers.
+	runtimeBytecodeResolver *coverage.RuntimeBytecodeResolver
+
 	// callSequenceFiles represents a corpus directory with files that should be used for mutations.
 	callSequenceFiles *corpusDirectory[calls.CallSequence]
 
@@ -46,6 +49,14 @@ type Corpus struct {
 	// are executed to check for test failures.
 	unexecutedCallSequences []calls.CallSequence
 
+	// unexecutedCallSequenceCount mirrors len(unexecutedCallSequences), so workers can check whether any are left
+	// without taking callSequencesLock.
+	unexecutedCallSequenceCount atomic.Int64
+
+	// remainingTestResults counts the saved failures at the front of the replay queue.
+	// Access it under callSequencesLock alongside the queue.
+	remainingTestResults int
+
 	// mutationTargetSequenceChooser is a provider that allows for weighted random selection of callSequences. If a
 	// call sequence was not found to be compatible with this run, it is not added to the chooser.
 	mutationTargetSequenceChooser *randomutils.WeightedRandomChooser[calls.CallSequence]
@@ -56,6 +67,9 @@ type Corpus struct {
 
 	// validCallSequences tracks how many call sequences in the corpus are valid when the corpus is re-run.
 	validCallSequences atomic.Uint64
+
+	// lastCoverageIncrease stores the most recent coverage increase as Unix nanoseconds.
+	lastCoverageIncrease atomic.Int64
 
 	// logger describes the Corpus's log object that can be used to log important events
 	logger *logging.Logger
@@ -181,6 +195,13 @@ func (c *Corpus) migrateLegacyCorpus() error {
 // It seeds coverage information from the post-setup chain while enqueueing all persisted sequences for execution. The fuzzer workers
 // will concurrently execute all the sequences stored in the corpus before actually starting the fuzzing campaign.
 func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions contracts.Contracts) error {
+	return c.InitializeWithRuntimeBytecodeResolver(baseTestChain, contractDefinitions, nil)
+}
+
+// InitializeWithRuntimeBytecodeResolver initializes the corpus using the same
+// resolver as the campaign workers. A nil resolver is rebuilt from the current
+// definitions on every call, even when this corpus was initialized before.
+func (c *Corpus) InitializeWithRuntimeBytecodeResolver(baseTestChain *chain.TestChain, contractDefinitions contracts.Contracts, resolver *coverage.RuntimeBytecodeResolver) error {
 	// Acquire our call sequences lock during the duration of this method.
 	c.callSequencesLock.Lock()
 	defer c.callSequencesLock.Unlock()
@@ -188,10 +209,19 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 	// Initialize our call sequence structures.
 	c.mutationTargetSequenceChooser = randomutils.NewWeightedRandomChooser[calls.CallSequence]()
 	c.unexecutedCallSequences = make([]calls.CallSequence, 0)
+	c.unexecutedCallSequenceCount.Store(0)
 
 	// Create a coverage tracer to track coverage across all blocks.
 	c.coverageMaps = coverage.NewCoverageMaps()
-	coverageTracer := coverage.NewCoverageTracer()
+	if resolver == nil {
+		var err error
+		resolver, err = coverage.NewRuntimeBytecodeResolver(contractDefinitions)
+		if err != nil {
+			return fmt.Errorf("could not create immutable-aware coverage resolver: %w", err)
+		}
+	}
+	c.runtimeBytecodeResolver = resolver
+	coverageTracer := coverage.NewCoverageTracerWithRuntimeBytecodeResolver(resolver)
 
 	// Create our structure and event listeners to track deployed contracts
 	deployedContracts := make(map[common.Address]*contracts.Contract, 0)
@@ -252,17 +282,39 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 	// Add all test results and call sequences to the unexecuted call sequences list
 	totalSequences := len(c.callSequenceFiles.files) + len(c.testResultSequenceFiles.files)
 	c.unexecutedCallSequences = make([]calls.CallSequence, 0, totalSequences)
+	c.remainingTestResults = len(c.testResultSequenceFiles.files)
 	for _, sequenceFileData := range c.testResultSequenceFiles.files {
-		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequenceFileData.data)
+		sequence, err := corpusOwnedCopy(sequenceFileData.data)
+		if err != nil {
+			return err
+		}
+		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequence)
 	}
 	for _, sequenceFileData := range c.callSequenceFiles.files {
-		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequenceFileData.data)
+		sequence, err := corpusOwnedCopy(sequenceFileData.data)
+		if err != nil {
+			return err
+		}
+		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequence)
 	}
+
+	c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
 
 	// This value will increment as call sequences in the corpus are executed and marked as valid.
 	c.validCallSequences.Store(0)
+	c.lastCoverageIncrease.Store(0)
 
 	return nil
+}
+
+// LastCoverageIncrease returns the time coverage last increased, or the zero time if it has not increased since the
+// corpus was initialized.
+func (c *Corpus) LastCoverageIncrease() time.Time {
+	nanoseconds := c.lastCoverageIncrease.Load()
+	if nanoseconds == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, nanoseconds).UTC()
 }
 
 // CoverageMaps exposes coverage details for all call sequences known to the corpus.
@@ -273,12 +325,12 @@ func (c *Corpus) CoverageMaps() *coverage.CoverageMaps {
 // CallSequenceEntryCount returns the total number of call sequences that increased coverage and also any test results
 // that led to a failure.
 func (c *Corpus) CallSequenceEntryCount() (int, int) {
-	return len(c.callSequenceFiles.files), len(c.testResultSequenceFiles.files)
+	return c.callSequenceFiles.count(), c.testResultSequenceFiles.count()
 }
 
 // InitializingCorpus returns true if the corpus is still initializing, false otherwise.
 func (c *Corpus) InitializingCorpus() bool {
-	return len(c.unexecutedCallSequences) > 0
+	return c.unexecutedCallSequenceCount.Load() > 0
 }
 
 // ActiveMutableSequenceCount returns the count of call sequences recorded in the corpus which have been validated
@@ -305,16 +357,47 @@ func (c *Corpus) RandomMutationTargetSequence() (calls.CallSequence, error) {
 	return seq.Clone()
 }
 
-// addCallSequence adds a call sequence to the corpus in a given corpus directory.
+// corpusOwnedCopy returns a copy of the provided call sequence for the corpus to keep. The caller keeps using and
+// changing its own sequence (e.g. shrinking rewrites its nonces), so the corpus must not share elements with it. The
+// copy also drops execution results, which the corpus never reads and which would keep executed blocks in memory.
+func corpusOwnedCopy(sequence calls.CallSequence) (calls.CallSequence, error) {
+	clonedSequence, err := sequence.Clone()
+	if err != nil {
+		return nil, err
+	}
+	for _, element := range clonedSequence {
+		element.ChainReference = nil
+		element.ExecutionTrace = nil
+	}
+	return clonedSequence, nil
+}
+
+// addCallSequence adds a copy of a call sequence to the corpus in a given corpus directory.
 // Returns an error, if one occurs.
 func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int, flushImmediately bool) error {
+	added, err := c.addCallSequenceLocked(sequenceFiles, sequence, useInMutations, mutationChooserWeight)
+	if err != nil || !added {
+		return err
+	}
+
+	// Flush changes to disk if requested. This is done after unlocking, as flushing will lock on its own.
+	if flushImmediately {
+		return c.Flush()
+	}
+	return nil
+}
+
+// addCallSequenceLocked performs the part of addCallSequence which modifies the call sequence lists.
+// Returns a boolean indicating whether the sequence was added (false if it was a duplicate), and an error if one occurs.
+func (c *Corpus) addCallSequenceLocked(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int) (bool, error) {
 	// Acquire a thread lock during modification of call sequence lists.
 	c.callSequencesLock.Lock()
+	defer c.callSequencesLock.Unlock()
 
 	// Check if call sequence has been added before, if so, exit without any action.
 	seqHash, err := sequence.Hash()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// Verify no existing corpus item hash this same hash.
@@ -322,22 +405,26 @@ func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequen
 		// Calculate the existing sequence hash
 		existingSeqHash, err := existingSeq.data.Hash()
 		if err != nil {
-			c.callSequencesLock.Unlock()
-			return err
+			return false, err
 		}
 
 		// Verify it is unique, if it is not, we quit immediately to avoid duplicate sequences being added.
 		if bytes.Equal(existingSeqHash[:], seqHash[:]) {
-			c.callSequencesLock.Unlock()
-			return nil
+			return false, nil
 		}
+	}
+
+	// Keep our own copy of the sequence, so later changes by the caller do not affect the corpus.
+	sequence, err = corpusOwnedCopy(sequence)
+	if err != nil {
+		return false, err
 	}
 
 	// Update our corpus directory with the new entry.
 	fileName := fmt.Sprintf("%v-%v.json", time.Now().UnixNano(), uuid.New().String())
 	err = sequenceFiles.addFile(fileName, sequence)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// If we want to use this sequence in mutations and initialized a chooser, add our call sequence item to it.
@@ -347,16 +434,7 @@ func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequen
 		}
 		c.mutationTargetSequenceChooser.AddChoices(randomutils.NewWeightedRandomChoice(sequence, mutationChooserWeight))
 	}
-
-	// Unlock now, as flushing will lock on its own.
-	c.callSequencesLock.Unlock()
-
-	// Flush changes to disk if requested.
-	if flushImmediately {
-		return c.Flush()
-	} else {
-		return nil
-	}
+	return true, nil
 }
 
 // AddTestResultCallSequence adds a call sequence recorded to the corpus due to a test case provider flagging it to be
@@ -405,6 +483,14 @@ func (c *Corpus) CheckSequenceCoverageAndUpdate(callSequence calls.CallSequence,
 
 	// If we had an increase in coverage, we save the sequence.
 	if coverageUpdated {
+		// Concurrent merges may finish in a different order. Never move the timestamp backwards.
+		now := time.Now().UnixNano()
+		for previous := c.lastCoverageIncrease.Load(); previous < now; previous = c.lastCoverageIncrease.Load() {
+			if c.lastCoverageIncrease.CompareAndSwap(previous, now) {
+				break
+			}
+		}
+
 		// If we achieved new coverage, save this sequence for mutation purposes.
 		err = c.addCallSequence(c.callSequenceFiles, callSequence, true, mutationChooserWeight, flushImmediately)
 		if err != nil {
@@ -421,7 +507,12 @@ func (c *Corpus) MarkCallSequenceForMutation(sequence calls.CallSequence, mutati
 		mutationChooserWeight = big.NewInt(1)
 	}
 
-	// Unclear whether a lock is needed but might as well be safe
+	// Keep our own copy of the sequence, so later changes by the caller do not affect the corpus.
+	sequence, err := corpusOwnedCopy(sequence)
+	if err != nil {
+		return err
+	}
+
 	c.callSequencesLock.Lock()
 	defer c.callSequencesLock.Unlock()
 
@@ -441,16 +532,19 @@ func (c *Corpus) ValidCallSequences() uint64 {
 	return c.validCallSequences.Load()
 }
 
-// UnexecutedCallSequence returns a call sequence loaded from disk which has not yet been returned by this method.
-// It is intended to be used by the fuzzer to run all un-executed call sequences (without mutations) to check for test
-// failures. If a call sequence is returned, it will not be returned by this method again.
-// Returns a call sequence loaded from disk which has not yet been executed, to check for test failures. If all
-// sequences in the corpus have been executed, this will return nil.
+// UnexecutedCallSequence returns the next saved sequence or nil when replay finishes.
 func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
+	sequence, _ := c.NextReplay()
+	return sequence
+}
+
+// NextReplay removes one item from the replay queue and reports whether it came
+// from test_results. A coverage seed may expose a failure for the first time.
+func (c *Corpus) NextReplay() (*calls.CallSequence, bool) {
 	// Prior to thread locking, if we have no un-executed call sequences, quit.
 	// This is a speed optimization, as thread locking on a central component affects performance.
-	if len(c.unexecutedCallSequences) == 0 {
-		return nil
+	if c.unexecutedCallSequenceCount.Load() == 0 {
+		return nil, false
 	}
 
 	// Acquire a thread lock for the duration of this method.
@@ -460,15 +554,21 @@ func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
 	// Check that we have an item now that the thread is locked. This must be performed again as an item could've
 	// been removed between time of check (the prior exit condition) and time of use (thread locked operations).
 	if len(c.unexecutedCallSequences) == 0 {
-		return nil
+		return nil, false
 	}
 
 	// Otherwise obtain the first item and remove it from the slice.
+	savedResult := c.remainingTestResults > 0
+	if savedResult {
+		c.remainingTestResults--
+	}
 	firstSequence := c.unexecutedCallSequences[0]
+	c.unexecutedCallSequences[0] = nil // Release the popped copy before the worker attaches execution results.
 	c.unexecutedCallSequences = c.unexecutedCallSequences[1:]
+	c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
 
 	// Return the first sequence
-	return &firstSequence
+	return &firstSequence, savedResult
 }
 
 // Flush writes corpus changes to disk. Returns an error if one occurs.

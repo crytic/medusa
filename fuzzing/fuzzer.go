@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crytic/medusa-geth/crypto"
@@ -80,6 +81,9 @@ type Fuzzer struct {
 
 	// workers represents the work threads created by this Fuzzer when Start invokes a fuzz operation.
 	workers []*FuzzerWorker
+	// replayProgress tracks the initial corpus independently of entries added by workers.
+	replayProgress corpusReplayProgress
+
 	// metrics represents the metrics for the fuzzing campaign.
 	metrics *FuzzerMetrics
 	// corpus stores a list of transaction sequences that can be used for coverage-guided fuzzing
@@ -99,6 +103,12 @@ type Fuzzer struct {
 	testCases []TestCase
 	// testCasesLock provides thread-synchronization to avoid race conditions when accessing or updating test cases.
 	testCasesLock sync.Mutex
+
+	// campaignRun prevents overlapping campaigns on the same fuzzer.
+	campaignRun sync.Mutex
+	// campaignLock protects the campaign lifecycle and publication of initialized metrics and corpus.
+	campaignLock sync.RWMutex
+	campaign     campaignState
 	// testCasesFinished describes test cases already reported as having been finalized.
 	testCasesFinished map[string]TestCase
 
@@ -120,6 +130,9 @@ type Fuzzer struct {
 	// deployedLibraries tracks library names to their deployed addresses from the base test chain.
 	// This is used to link contract bytecode before coverage analysis.
 	deployedLibraries map[string]common.Address
+
+	// Shared across tracers after linking the deployed libraries.
+	coverageRuntimeBytecodeResolver *coverage.RuntimeBytecodeResolver
 }
 
 // Amount of time between "total PCs hit" log messages. This message is only output when debug logging is enabled.
@@ -405,49 +418,39 @@ func (f *Fuzzer) isLibrary(name string) bool {
 	return false
 }
 
-// TestCases exposes the underlying tests run during the fuzzing campaign.
+// TestCases returns a copy of the current list of registered tests.
 func (f *Fuzzer) TestCases() []TestCase {
-	return f.testCases
+	f.testCasesLock.Lock()
+	defer f.testCasesLock.Unlock()
+	return slices.Clone(f.testCases)
 }
 
 // TestCasesWithStatus exposes the underlying tests with the provided status.
 func (f *Fuzzer) TestCasesWithStatus(status TestCaseStatus) []TestCase {
-	// Acquire a thread lock to avoid race conditions
-	f.testCasesLock.Lock()
-	defer f.testCasesLock.Unlock()
-
-	// Collect all test cases with matching statuses.
-	return utils.SliceWhere(f.testCases, func(t TestCase) bool {
+	return utils.SliceWhere(f.TestCases(), func(t TestCase) bool {
 		return t.Status() == status
 	})
 }
 
 // RegisterTestCase registers a new TestCase with the Fuzzer.
 func (f *Fuzzer) RegisterTestCase(testCase TestCase) {
-	// Acquire a thread lock to avoid race conditions
-	f.testCasesLock.Lock()
-	defer f.testCasesLock.Unlock()
-
-	// Display what is being tested
+	// A custom test can inspect the registered tests while composing its message.
 	f.logger.Info(testCase.LogMessage().Elements()...)
-
-	// Append our test case to our list
+	f.testCasesLock.Lock()
 	f.testCases = append(f.testCases, testCase)
+	f.testCasesLock.Unlock()
 }
 
 // ReportTestCaseFinished is used to report a TestCase status as finalized to the Fuzzer.
 func (f *Fuzzer) ReportTestCaseFinished(testCase TestCase) {
-	// Acquire a thread lock to avoid race conditions
+	id := testCase.ID()
 	f.testCasesLock.Lock()
-	defer f.testCasesLock.Unlock()
-
-	// If we already reported this test case as finished, stop
-	if _, alreadyExists := f.testCasesFinished[testCase.ID()]; alreadyExists {
+	if _, alreadyExists := f.testCasesFinished[id]; alreadyExists {
+		f.testCasesLock.Unlock()
 		return
 	}
-
-	// Otherwise now mark the test case as finished.
-	f.testCasesFinished[testCase.ID()] = testCase
+	f.testCasesFinished[id] = testCase
+	f.testCasesLock.Unlock()
 
 	// We only log here if we're not configured to stop on the first test failure. This is because the fuzzer prints
 	// results on exit, so we avoid duplicate messages.
@@ -495,11 +498,6 @@ func (f *Fuzzer) AddCompilationTargets(compilations []compilationTypes.Compilati
 		f.baseValueSet.SeedFromSlither(slitherResults)
 	}
 
-	// Build a mapping of fully qualified library names to short names
-	libraryNameMapping := fuzzingutils.BuildLibraryNameMapping(compilations)
-	// Initialize a map to track library dependencies.
-	libraryDependencies := make(map[string][]string)
-
 	// Capture all the contract definitions, functions, and cache the source code
 	for i := 0; i < len(compilations); i++ {
 		// Add our compilation to the list and get a reference to it.
@@ -523,18 +521,6 @@ func (f *Fuzzer) AddCompilationTargets(compilations []compilationTypes.Compilati
 					continue
 				}
 
-				// Link library placeholders with their deployed addresses
-				// Resolves placeholder identifiers in the bytecode to their corresponding library names
-				fuzzingutils.ResolvePlaceholderLibraryReferences(contract.LibraryPlaceholders, libraryNameMapping)
-
-				// Initialize an empty dependency list for this contract
-				libraryDependencies[contractName] = []string{}
-
-				// Build the dependency graph by adding each library this contract depends on
-				// This information will be used later to determine the correct deployment order
-				for _, libraryName := range contract.LibraryPlaceholders {
-					libraryDependencies[contractName] = append(libraryDependencies[contractName], libraryName.(string))
-				}
 				contractDefinition := fuzzerTypes.NewContract(contractName, sourcePath, &contract, compilation)
 
 				// Sort available methods by type
@@ -568,6 +554,26 @@ func (f *Fuzzer) AddCompilationTargets(compilations []compilationTypes.Compilati
 		err = compilation.CacheSourceCode()
 		if err != nil {
 			f.logger.Warn("Failed to cache compilation source file data", err)
+		}
+	}
+
+	// AddCompilationTargets can be called more than once. Include previously registered
+	// contracts in the order so validation sees targets and libraries from every batch.
+	libraryNameMapping := fuzzingutils.BuildLibraryNameMapping(f.compilations)
+	libraryDependencies := make(map[string][]string, len(f.contractDefinitions))
+	for _, definition := range f.contractDefinitions {
+		name := definition.Name()
+		placeholders := definition.CompiledContract().LibraryPlaceholders
+		fuzzingutils.ResolvePlaceholderLibraryReferences(placeholders, libraryNameMapping)
+		libraryDependencies[name] = nil
+		for key, value := range placeholders {
+			libraryName, resolved := value.(string)
+			if !resolved {
+				// A later compilation may supply the missing library. Until then, keep
+				// this contract out of the resolvable prefix of the deployment order.
+				libraryName = "<unresolved:" + key + ">"
+			}
+			libraryDependencies[name] = append(libraryDependencies[name], libraryName)
 		}
 	}
 
@@ -695,7 +701,7 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 		genesisMappedContracts[contractName] = true
 	}
 
-	if len(fuzzer.deploymentOrder) > 0 {
+	if fuzzer.deploymentOrder != nil {
 		// Create a set of target contracts for easy lookup
 		targetContracts := make(map[string]bool)
 		targetContractBalances := make(map[string]*config.ContractBalance)
@@ -704,6 +710,19 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 			targetContracts[name] = true
 			if i < len(fuzzer.config.Fuzzing.TargetContractsBalances) {
 				targetContractBalances[name] = fuzzer.config.Fuzzing.TargetContractsBalances[i]
+			}
+		}
+
+		// The deployment order only contains compiled contracts, so a target or predeploy missing from it (e.g. a
+		// misspelled name) would otherwise be skipped without any error.
+		for _, name := range fuzzer.config.Fuzzing.TargetContracts {
+			if !genesisMappedContracts[name] && !slices.Contains(fuzzer.deploymentOrder, name) {
+				return nil, fmt.Errorf("%v was specified in the target contracts but was not found in the compilation artifacts or has unresolved dependencies", name)
+			}
+		}
+		for name := range fuzzer.config.Fuzzing.PredeployedContracts {
+			if !genesisMappedContracts[name] && !slices.Contains(fuzzer.deploymentOrder, name) {
+				return nil, fmt.Errorf("%v was specified in the predeployed contracts but was not found in the compilation artifacts or has unresolved dependencies", name)
 			}
 		}
 
@@ -807,7 +826,9 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 
 func (f *Fuzzer) deployContract(testChain *chain.TestChain, contract *fuzzerTypes.Contract, args []any, contractBalance *big.Int, deployedContracts map[string]common.Address) (any, error) {
 	contractName := contract.Name()
-	contract.CompiledContract().LinkBytecodes(contractName, deployedContracts)
+	if err := contract.CompiledContract().TryLinkBytecodes(contractName, deployedContracts); err != nil {
+		return nil, err
+	}
 
 	// Ensure the linked bytecodes are reflected back into the compilation artifacts used later
 	// for coverage analysis and reporting. Without this, the analysis may use unlinked/hex-string
@@ -879,6 +900,28 @@ func (f *Fuzzer) deployContract(testChain *chain.TestChain, contract *fuzzerType
 	return deployedAddr, nil
 }
 
+// linkKnownContractBytecodes links every compiled definition whose library dependencies were deployed during setup.
+// Updating both the definition and its compilation copy keeps tracing and source analysis on the same bytecode.
+func (f *Fuzzer) linkKnownContractBytecodes() {
+	for _, definition := range f.contractDefinitions {
+		contract := definition.CompiledContract()
+		if len(contract.LibraryPlaceholders) == 0 {
+			continue
+		}
+
+		if err := contract.TryLinkBytecodes(definition.Name(), f.deployedLibraries); err != nil {
+			f.logger.Warn("Skipping unresolved library references during coverage analysis", err)
+			continue
+		}
+		if compilation := definition.Compilation(); compilation != nil {
+			if source, ok := compilation.SourcePathToArtifact[definition.SourcePath()]; ok && source.Contracts != nil {
+				source.Contracts[definition.Name()] = *contract
+				compilation.SourcePathToArtifact[definition.SourcePath()] = source
+			}
+		}
+	}
+}
+
 // defaultCallSequenceGeneratorConfigFunc is a NewCallSequenceGeneratorConfigFunc which creates a
 // CallSequenceGeneratorConfig with a default configuration. Returns the config or an error, if one occurs.
 func defaultCallSequenceGeneratorConfigFunc(fuzzer *Fuzzer, valueSet *valuegeneration.ValueSet, randomProvider *rand.Rand) (*CallSequenceGeneratorConfig, error) {
@@ -939,134 +982,89 @@ func defaultShrinkingValueMutatorFunc(fuzzer *Fuzzer, valueSet *valuegeneration.
 	return shrinkingValueMutator, nil
 }
 
-// spawnWorkersLoop is a method which spawns a config-defined amount of FuzzerWorker to carry out the fuzzing campaign.
-// This function exits when Fuzzer.ctx is cancelled.
+// spawnWorkersLoop keeps one goroutine per worker index across resets. An
+// index and its random stream may be reused only after WorkerDestroyed returns.
 func (f *Fuzzer) spawnWorkersLoop(baseTestChain *chain.TestChain) error {
-	// We create our fuzz workers in a loop, using a channel to block when we reach capacity.
-	// If we encounter any errors, we stop.
 	f.workers = make([]*FuzzerWorker, f.config.Fuzzing.Workers)
-	threadReserveChannel := make(chan struct{}, f.config.Fuzzing.Workers)
-
-	// Workers are "reset" when they hit some config-defined limit. They are destroyed and recreated at the same index.
-	// For now, we create our available index queue before initializing some providers and entering our main loop.
-	type availableWorkerSlot struct {
-		index          int
-		randomProvider *rand.Rand
-	}
-	availableWorkerSlotQueue := make([]availableWorkerSlot, f.config.Fuzzing.Workers)
-	availableWorkerIndexedLock := sync.Mutex{}
-	for i := 0; i < len(availableWorkerSlotQueue); i++ {
-		availableWorkerSlotQueue[i] = availableWorkerSlot{
-			index:          i,
-			randomProvider: randomutils.ForkRandomProvider(f.randomProvider),
+	var workers sync.WaitGroup
+	var once sync.Once
+	var firstErr error
+	fail := func(err error) {
+		if err != nil {
+			once.Do(func() {
+				firstErr = err
+				f.Terminate()
+			})
 		}
 	}
 
-	// Define a flag that indicates whether we have cancelled fuzzing or not
-	working := !utils.CheckContextDone(f.ctx)
-
-	// Create workers and start fuzzing.
-	var err error
-	for err == nil && working {
-		// Send an item into our channel to queue up a spot. This will block us if we hit capacity until a worker
-		// slot is freed up.
-		threadReserveChannel <- struct{}{}
-
-		// Pop a worker index off of our queue
-		availableWorkerIndexedLock.Lock()
-		workerSlotInfo := availableWorkerSlotQueue[0]
-		availableWorkerSlotQueue = availableWorkerSlotQueue[1:]
-		availableWorkerIndexedLock.Unlock()
-
-		// Run our goroutine. This should take our queued struct out of the channel once it's done,
-		// keeping us at our desired thread capacity. If we encounter an error, we store it and continue
-		// processing the cleanup logic to exit gracefully.
-		go func(workerSlotInfo availableWorkerSlot) {
-			// Create a new worker for this fuzzing.
-			worker, workerCreatedErr := newFuzzerWorker(f, workerSlotInfo.index, workerSlotInfo.randomProvider)
-			f.workers[workerSlotInfo.index] = worker
-			if err == nil && workerCreatedErr != nil {
-				err = workerCreatedErr
-			}
-
-			if err == nil {
-				// Publish an event indicating we created a worker.
-				workerCreatedErr = f.Events.WorkerCreated.Publish(FuzzerWorkerCreatedEvent{Worker: worker})
-				if err == nil && workerCreatedErr != nil {
-					err = workerCreatedErr
+	// Fork the shared random source on this goroutine before handing each
+	// provider off to its sole owner.
+	for index := range f.workers {
+		provider := randomutils.ForkRandomProvider(f.randomProvider)
+		workers.Go(func() {
+			for !utils.CheckContextDone(f.ctx) {
+				worker, err := newFuzzerWorker(f, index, provider)
+				if err != nil {
+					fail(err)
+					return
+				}
+				f.workers[index] = worker
+				err = f.Events.WorkerCreated.Publish(FuzzerWorkerCreatedEvent{Worker: worker})
+				var cancelled bool
+				if err == nil {
+					cancelled, err = worker.run(baseTestChain)
+				}
+				fail(err)
+				fail(f.Events.WorkerDestroyed.Publish(FuzzerWorkerDestroyedEvent{Worker: worker}))
+				if cancelled {
+					return
 				}
 			}
-
-			// Run the worker and check if we received a cancelled signal, or we encountered an error.
-			if err == nil {
-				ctxCancelled, workerErr := worker.run(baseTestChain)
-				if workerErr != nil {
-					err = workerErr
-				}
-
-				// If we received a cancelled signal, signal our exit from the working loop.
-				if working && ctxCancelled {
-					working = false
-				}
-			}
-
-			// Free our worker id before unblocking our channel, as a free one will be expected.
-			availableWorkerIndexedLock.Lock()
-			availableWorkerSlotQueue = append(availableWorkerSlotQueue, workerSlotInfo)
-			availableWorkerIndexedLock.Unlock()
-
-			// Publish an event indicating we destroyed a worker.
-			workerDestroyedErr := f.Events.WorkerDestroyed.Publish(FuzzerWorkerDestroyedEvent{Worker: worker})
-			if err == nil && workerDestroyedErr != nil {
-				err = workerDestroyedErr
-			}
-
-			// Unblock our channel by freeing our capacity of another item, making way for another worker.
-			<-threadReserveChannel
-		}(workerSlotInfo)
+		})
 	}
-
-	// Explicitly call cancel on our emergency context to ensure all threads exit if we encountered an error.
-	if err != nil {
-		f.Terminate()
-	}
-
-	// Wait for every worker to be freed, so we don't have a race condition when reporting the order
-	// of events to our test provider.
-	for {
-		// Obtain the count of free workers.
-		availableWorkerIndexedLock.Lock()
-		freeWorkers := len(availableWorkerSlotQueue)
-		availableWorkerIndexedLock.Unlock()
-
-		// We keep waiting until every worker is free
-		if freeWorkers == len(f.workers) {
-			break
-		} else {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	return err
+	workers.Wait()
+	return firstErr
 }
 
 // Start begins a fuzzing operation on the provided project configuration. This operation will not return until an error
 // is encountered or the fuzzing operation has completed. Its execution can be cancelled using the Stop method.
 // Returns an error if one is encountered.
 func (f *Fuzzer) Start() error {
-	// Define our variable to catch errors
-	var err error
+	return f.StartWithContext(context.Background())
+}
+
+// StartWithContext runs a campaign like Start. Cancelling parent interrupts
+// chain setup, workers and pending shrink operations, like calling Terminate.
+func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
+	if !f.campaignRun.TryLock() {
+		return errors.New("a fuzzing campaign is already running")
+	}
+	defer f.campaignRun.Unlock()
+	f.beginCampaign()
+	defer func() {
+		// A panicking hook never returns an error to Start. Record an abnormal exit
+		// without publishing a successful result or swallowing the original panic.
+		if recovered := recover(); recovered != nil {
+			f.endCampaign(errors.New("fuzzing campaign panicked"))
+			panic(recovered)
+		}
+		f.endCampaign(err)
+	}()
 
 	// While we're fuzzing, we'll want to have an initialized random provider.
 	f.randomProvider = rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	// Create our main and emergency running context (allows us to cancel across threads)
-	f.ctx, f.ctxCancelFunc = context.WithCancel(context.Background())
-	f.emergencyCtx, f.emergencyCtxCancelFunc = context.WithCancel(context.Background())
+	f.emergencyCtx, f.emergencyCtxCancelFunc = context.WithCancel(parent)
+	defer f.emergencyCtxCancelFunc()
 
 	// If we set a timeout, create the timeout context now, as we're about to begin fuzzing.
 	if f.config.Fuzzing.Timeout > 0 {
 		f.logger.Info("Running with a timeout of ", colors.Bold, f.config.Fuzzing.Timeout, " seconds")
-		f.ctx, f.ctxCancelFunc = context.WithTimeout(f.ctx, time.Duration(f.config.Fuzzing.Timeout)*time.Second)
+		f.ctx, f.ctxCancelFunc = context.WithTimeout(parent, time.Duration(f.config.Fuzzing.Timeout)*time.Second)
+	} else {
+		f.ctx, f.ctxCancelFunc = context.WithCancel(parent)
 	}
 
 	// Cancel background tasks even if startup fails before workers run.
@@ -1076,13 +1074,9 @@ func (f *Fuzzer) Start() error {
 	f.revertReporter.Start(f.ctx)
 
 	// Initialize our metrics and valueGenerator.
+	f.campaignLock.Lock()
 	f.metrics = newFuzzerMetrics(f.config.Fuzzing.Workers, f.revertReporter.RevertMetricsCh)
-
-	// Initialize our test cases and providers
-	f.testCasesLock.Lock()
-	f.testCases = make([]TestCase, 0)
-	f.testCasesFinished = make(map[string]TestCase)
-	f.testCasesLock.Unlock()
+	f.campaignLock.Unlock()
 
 	// Create our test chain
 	baseTestChain, err := f.createTestChain()
@@ -1103,26 +1097,34 @@ func (f *Fuzzer) Start() error {
 		return err
 	}
 	f.logger.Info("Finished setting up test chain")
+	f.linkKnownContractBytecodes()
+	f.coverageRuntimeBytecodeResolver, err = coverage.NewRuntimeBytecodeResolver(f.contractDefinitions)
+	if err != nil {
+		return fmt.Errorf("could not build immutable-aware runtime coverage resolver: %w", err)
+	}
 
 	// Create and initialize the corpus
 	f.logger.Info("Creating corpus...")
-	f.corpus, err = corpus.NewCorpus(f.config.Fuzzing.CorpusDirectory)
+	campaignCorpus, err := corpus.NewCorpus(f.config.Fuzzing.CorpusDirectory)
 	if err != nil {
 		f.logger.Error("Failed to create the corpus", err)
 		return err
 	}
-	err = f.corpus.Initialize(baseTestChain, f.contractDefinitions)
+	err = campaignCorpus.InitializeWithRuntimeBytecodeResolver(baseTestChain, f.contractDefinitions, f.coverageRuntimeBytecodeResolver)
 	if err != nil {
 		f.logger.Error("Failed to initialize the corpus", err)
 		return err
 	}
 
+	f.campaignLock.Lock()
+	f.corpus = campaignCorpus
+	f.campaignLock.Unlock()
+
 	// Log that we will initialize corpus if there are any call sequences or test results
 	if totalCallSequences, testResults := f.corpus.CallSequenceEntryCount(); totalCallSequences > 0 || testResults > 0 {
 		f.logger.Info("Initializing corpus...")
 
-		// Monitor corpus initialization
-		go f.monitorCorpusInitialization()
+		f.replayProgress.start(totalCallSequences, testResults)
 	}
 
 	// Start the corpus pruner.
@@ -1136,7 +1138,13 @@ func (f *Fuzzer) Start() error {
 	f.logger.Info("Fuzzing with ", colors.Bold, f.config.Fuzzing.Workers, colors.Reset, " workers")
 
 	// Start our printing loop now that we're about to begin fuzzing.
-	go f.printMetricsLoop()
+	// A later campaign must not replace metrics while the previous loop is still reading them.
+	var printing sync.WaitGroup
+	printing.Go(f.printMetricsLoop)
+	defer func() {
+		f.Stop()
+		printing.Wait()
+	}()
 
 	// Publish a fuzzer starting event.
 	err = f.Events.FuzzerStarting.Publish(FuzzerStartingEvent{Fuzzer: f})
@@ -1146,7 +1154,7 @@ func (f *Fuzzer) Start() error {
 	}
 
 	// If StopOnNoTests is true and there are no test cases, then throw an error
-	if f.config.Fuzzing.Testing.StopOnNoTests && len(f.testCases) == 0 {
+	if f.config.Fuzzing.Testing.StopOnNoTests && len(f.TestCases()) == 0 {
 		err = fmt.Errorf("no assertion, property, optimization, or custom tests were found to fuzz")
 		if !f.config.Fuzzing.Testing.TestViewMethods {
 			err = fmt.Errorf("no assertion, property, optimization, or custom tests were found to fuzz and testing view methods is disabled")
@@ -1189,23 +1197,6 @@ func (f *Fuzzer) Start() error {
 		coverageReportDir := filepath.Join("crytic-export", "coverage")
 		if f.config.Fuzzing.CorpusDirectory != "" {
 			coverageReportDir = filepath.Join(f.config.Fuzzing.CorpusDirectory, "coverage")
-		}
-
-		// Link all contracts with library dependencies before coverage analysis.
-		// This ensures that contracts deployed indirectly (e.g., via Solidity's `new` keyword)
-		// have their bytecode properly linked for coverage tracking.
-		if len(f.deployedLibraries) > 0 {
-			for i := range f.compilations {
-				for sourcePath, sourceArtifact := range f.compilations[i].SourcePathToArtifact {
-					for contractName, contract := range sourceArtifact.Contracts {
-						if len(contract.LibraryPlaceholders) > 0 {
-							contract.LinkBytecodes(contractName, f.deployedLibraries)
-							sourceArtifact.Contracts[contractName] = contract
-						}
-					}
-					f.compilations[i].SourcePathToArtifact[sourcePath] = sourceArtifact
-				}
-			}
 		}
 
 		sourceAnalysis, err := coverage.AnalyzeSourceCoverage(f.compilations, f.corpus.CoverageMaps(), f.config.Fuzzing.CoverageExclusions, f.logger)
@@ -1270,43 +1261,33 @@ func (f *Fuzzer) Terminate() {
 	}
 }
 
-// monitorCorpusInitialization monitors the corpus initialization process and logs the corpus health when it is complete.
-// This goroutine is short-lived and exits when the corpus is initialized.
-func (f *Fuzzer) monitorCorpusInitialization() {
-	// There is nothing to do if there are no corpus elements or unexecuted call sequences
-	totalSequences, totalTestResults := f.corpus.CallSequenceEntryCount()
-	if !f.corpus.InitializingCorpus() || totalSequences == 0 || totalTestResults == 0 {
+// corpusReplayProgress counts completed replays. A worker removing an item
+// from the queue has not yet established whether that item is valid.
+type corpusReplayProgress struct {
+	total     int64
+	remaining atomic.Int64
+	started   time.Time
+}
+
+func (p *corpusReplayProgress) start(sequences, results int) {
+	p.total = int64(sequences) + int64(results)
+	p.started = time.Now()
+	p.remaining.Store(p.total)
+}
+
+func (f *Fuzzer) finishCorpusReplay() {
+	p := &f.replayProgress
+	if p.remaining.Add(-1) != 0 || utils.CheckContextDone(f.ctx) {
 		return
 	}
-
-	// Capture an approximate start time
-	startTime := time.Now()
-	for !utils.CheckContextDone(f.ctx) && !utils.CheckContextDone(f.emergencyCtx) {
-		// Go to sleep if corpus is still initializing
-		if f.corpus.InitializingCorpus() {
-			time.Sleep(200 * time.Millisecond)
-			continue
-		}
-
-		// Calculate the necessary variables for corpus health
-		totalSequences, totalTestResults := f.corpus.CallSequenceEntryCount()
-		totalCorpusEntries := totalSequences + totalTestResults
-		validSequences := f.corpus.ValidCallSequences()
-		invalidSequences := int(totalSequences - int(validSequences))
-
-		// Log how much time it took to initialize the corpus
-		f.logger.Info("Finished running call sequences in the corpus in ", time.Since(startTime).Round(time.Second))
-
-		// Log the overall corpus health
-		f.logger.Info(
-			colors.Bold, "corpus: ", colors.Reset,
-			"health: ", colors.Bold, int(float32(validSequences)/float32(totalCorpusEntries)*100), "%", colors.Reset, ", ",
-			"sequences: ", colors.Bold, totalCorpusEntries, " (", validSequences, " valid, ", invalidSequences, " invalid)", colors.Reset,
-		)
-
-		// Now we can exit the goroutine
-		break
-	}
+	valid := f.corpus.ValidCallSequences()
+	invalid := p.total - int64(valid)
+	f.logger.Info("Finished running call sequences in the corpus in ", time.Since(p.started).Round(time.Second))
+	f.logger.Info(
+		colors.Bold, "corpus: ", colors.Reset,
+		"health: ", colors.Bold, int64(valid)*100/p.total, "%", colors.Reset, ", ",
+		"sequences: ", colors.Bold, p.total, " (", valid, " valid, ", invalid, " invalid)", colors.Reset,
+	)
 }
 
 // printMetricsLoop prints metrics to the console in a loop until ctx signals a stopped operation.
@@ -1326,7 +1307,7 @@ func (f *Fuzzer) printMetricsLoop() {
 		callsTested := f.metrics.CallsTested()
 		sequencesTested := f.metrics.SequencesTested()
 		gasUsed := f.metrics.GasUsed()
-		failedSequences := f.metrics.FailedSequences()
+		failedTests := f.metrics.FailedTests()
 		workerStartupCount := f.metrics.WorkerStartupCount()
 		workersShrinking := f.metrics.WorkersShrinkingCount()
 
@@ -1352,7 +1333,7 @@ func (f *Fuzzer) printMetricsLoop() {
 		logBuffer.Append(", seq/s: ", colors.Bold, fmt.Sprintf("%6d", seqPerSec), colors.Reset)
 		logBuffer.Append(", branches: ", colors.Bold, fmt.Sprintf("%6d", f.corpus.CoverageMaps().BranchesHit()), colors.Reset)
 		logBuffer.Append(", corpus: ", colors.Bold, fmt.Sprintf("%5d", f.corpus.ActiveMutableSequenceCount()), colors.Reset)
-		logBuffer.Append(", failures: ", colors.Bold, fmt.Sprintf("%d/%d", failedSequences, sequencesTested), colors.Reset)
+		logBuffer.Append(", failures: ", colors.Bold, fmt.Sprintf("%d/%d", failedTests, sequencesTested), colors.Reset)
 		logBuffer.Append(", gas/s: ", colors.Bold, fmt.Sprintf("%12d", gasPerSec), colors.Reset)
 		if f.logger.Level() <= zerolog.DebugLevel {
 			resetsPerSec := uint64(float64(new(big.Int).Sub(workerStartupCount, lastWorkerStartupCount).Uint64()) / secondsSinceLastUpdate)
@@ -1391,7 +1372,11 @@ func (f *Fuzzer) printMetricsLoop() {
 		}
 
 		// Sleep some time between print iterations
-		time.Sleep(time.Second * 3)
+		select {
+		case <-f.ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
 	}
 }
 
@@ -1406,16 +1391,17 @@ func (f *Fuzzer) printExitingResults() {
 	}
 
 	// Sort the test cases by status and then ID.
-	sort.Slice(f.testCases, func(i int, j int) bool {
+	testCases := f.TestCases()
+	sort.Slice(testCases, func(i int, j int) bool {
 		// Sort by order first
-		iStatusOrder := testCaseDisplayOrder[f.testCases[i].Status()]
-		jStatusOrder := testCaseDisplayOrder[f.testCases[j].Status()]
+		iStatusOrder := testCaseDisplayOrder[testCases[i].Status()]
+		jStatusOrder := testCaseDisplayOrder[testCases[j].Status()]
 		if iStatusOrder != jStatusOrder {
 			return iStatusOrder < jStatusOrder
 		}
 
 		// Then we sort by ID.
-		return strings.Compare(f.testCases[i].ID(), f.testCases[j].ID()) <= 0
+		return strings.Compare(testCases[i].ID(), testCases[j].ID()) <= 0
 	})
 
 	// Define variables to track our final test count.
@@ -1426,7 +1412,7 @@ func (f *Fuzzer) printExitingResults() {
 
 	// Print the results of each individual test case.
 	f.logger.Info("Fuzzer stopped, test results follow below ...")
-	for _, testCase := range f.testCases {
+	for _, testCase := range testCases {
 		f.logger.Info(testCase.LogMessage().ColorString())
 
 		// Tally our pass/fail count.

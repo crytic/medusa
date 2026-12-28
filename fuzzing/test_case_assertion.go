@@ -8,31 +8,17 @@ import (
 	"github.com/crytic/medusa/logging/colors"
 
 	"github.com/crytic/medusa-geth/accounts/abi"
-	"github.com/crytic/medusa/fuzzing/calls"
 	fuzzerTypes "github.com/crytic/medusa/fuzzing/contracts"
 )
 
 // AssertionTestCase describes a test being run by a AssertionTestCaseProvider.
 type AssertionTestCase struct {
-	// status describes the status of the test case
-	status TestCaseStatus
+	// testCaseState holds the status and failing call sequence of the test case.
+	testCaseState
 	// targetContract describes the target contract where the test case was found
 	targetContract *fuzzerTypes.Contract
 	// targetMethod describes the target method for the test case
 	targetMethod abi.Method
-	// callSequence describes the call sequence that broke the assertion
-	callSequence *calls.CallSequence
-}
-
-// Status describes the TestCaseStatus used to define the current state of the test.
-func (t *AssertionTestCase) Status() TestCaseStatus {
-	return t.status
-}
-
-// CallSequence describes the types.CallSequence of calls sent to the EVM which resulted in this TestCase result.
-// This should be nil if the result is not related to the CallSequence.
-func (t *AssertionTestCase) CallSequence() *calls.CallSequence {
-	return t.callSequence
 }
 
 // Name describes the name of the test case.
@@ -45,20 +31,21 @@ func (t *AssertionTestCase) Name() string {
 func (t *AssertionTestCase) LogMessage() *logging.LogBuffer {
 	// If the test failed, return a failure message.
 	buffer := logging.NewLogBuffer()
-	if t.Status() == TestCaseStatusFailed {
-		buffer.Append(colors.RedBold, fmt.Sprintf("[%s] ", t.Status()), colors.Bold, t.Name(), colors.Reset, "\n")
+	status, callSequence, _ := t.snapshot()
+	if status == TestCaseStatusFailed {
+		buffer.Append(colors.RedBold, fmt.Sprintf("[%s] ", status), colors.Bold, t.Name(), colors.Reset, "\n")
 		buffer.Append(fmt.Sprintf("Test for method \"%s.%s\" resulted in an assertion failure after the following call sequence:\n", t.targetContract.Name(), t.targetMethod.Sig))
 		buffer.Append(colors.Bold, "[Call Sequence]", colors.Reset, "\n")
-		buffer.Append(t.CallSequence().Log().Elements()...)
+		buffer.Append(callSequence.Log().Elements()...)
 		return buffer
 	}
 
-	// If the test never started, use a different color so that it is not mistaken for a passing test.
+	// Preserve the distinct color for tests that never ran.
 	statusColor := colors.GreenBold
-	if t.Status() == TestCaseStatusNotStarted {
+	if status == TestCaseStatusNotStarted {
 		statusColor = colors.YellowBold
 	}
-	buffer.Append(statusColor, fmt.Sprintf("[%s] ", t.Status()), colors.Bold, t.Name(), colors.Reset)
+	buffer.Append(statusColor, fmt.Sprintf("[%s] ", status), colors.Bold, t.Name(), colors.Reset)
 	return buffer
 }
 
