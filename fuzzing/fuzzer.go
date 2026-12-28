@@ -1159,8 +1159,7 @@ func (f *Fuzzer) Start() error {
 		f.logger.Error("Failed to create the corpus", err)
 		return err
 	}
-	f.corpus.SetRuntimeBytecodeResolver(f.coverageRuntimeBytecodeResolver)
-	err = f.corpus.Initialize(baseTestChain, f.contractDefinitions)
+	err = f.corpus.InitializeWithRuntimeBytecodeResolver(baseTestChain, f.contractDefinitions, f.coverageRuntimeBytecodeResolver)
 	if err != nil {
 		f.logger.Error("Failed to initialize the corpus", err)
 		return err
