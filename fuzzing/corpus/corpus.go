@@ -3,7 +3,6 @@ package corpus
 import (
 	"math/rand"
 
-	"bytes"
 	"context"
 	"fmt"
 	"math/big"
@@ -53,6 +52,9 @@ type Corpus struct {
 	// callSequencesLock provides thread synchronization to prevent concurrent access errors into
 	// callSequences.
 	callSequencesLock sync.Mutex
+
+	// importer is present only when live imports were enabled before worker startup.
+	importer *SequenceImporter
 
 	// validCallSequences tracks how many call sequences in the corpus are valid when the corpus is re-run.
 	validCallSequences atomic.Uint64
@@ -273,6 +275,8 @@ func (c *Corpus) CoverageMaps() *coverage.CoverageMaps {
 // CallSequenceEntryCount returns the total number of call sequences that increased coverage and also any test results
 // that led to a failure.
 func (c *Corpus) CallSequenceEntryCount() (int, int) {
+	c.callSequencesLock.Lock()
+	defer c.callSequencesLock.Unlock()
 	return len(c.callSequenceFiles.files), len(c.testResultSequenceFiles.files)
 }
 
@@ -308,36 +312,38 @@ func (c *Corpus) RandomMutationTargetSequence() (calls.CallSequence, error) {
 // addCallSequence adds a call sequence to the corpus in a given corpus directory.
 // Returns an error, if one occurs.
 func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int, flushImmediately bool) error {
-	// Acquire a thread lock during modification of call sequence lists.
-	c.callSequencesLock.Lock()
-
-	// Check if call sequence has been added before, if so, exit without any action.
 	seqHash, err := sequence.Hash()
 	if err != nil {
 		return err
 	}
 
-	// Verify no existing corpus item hash this same hash.
-	for _, existingSeq := range sequenceFiles.files {
-		// Calculate the existing sequence hash
-		existingSeqHash, err := existingSeq.data.Hash()
-		if err != nil {
-			c.callSequencesLock.Unlock()
-			return err
-		}
-
-		// Verify it is unique, if it is not, we quit immediately to avoid duplicate sequences being added.
-		if bytes.Equal(existingSeqHash[:], seqHash[:]) {
+	c.callSequencesLock.Lock()
+	// Startup workers may be updating messages in place. A live importer
+	// captures their original hashes before any workers start.
+	indexed := c.importer != nil && sequenceFiles == c.callSequenceFiles
+	if indexed {
+		if c.importer.hashes[seqHash] {
 			c.callSequencesLock.Unlock()
 			return nil
+		}
+	} else {
+		for _, existingSeq := range sequenceFiles.files {
+			existingHash, err := existingSeq.data.Hash()
+			if err != nil || existingHash == seqHash {
+				c.callSequencesLock.Unlock()
+				return err
+			}
 		}
 	}
 
 	// Update our corpus directory with the new entry.
 	fileName := fmt.Sprintf("%v-%v.json", time.Now().UnixNano(), uuid.New().String())
-	err = sequenceFiles.addFile(fileName, sequence)
-	if err != nil {
+	if err := sequenceFiles.addFile(fileName, sequence); err != nil {
+		c.callSequencesLock.Unlock()
 		return err
+	}
+	if indexed {
+		c.importer.remember(fileName, seqHash)
 	}
 
 	// If we want to use this sequence in mutations and initialized a chooser, add our call sequence item to it.
@@ -585,7 +591,9 @@ func (c *Corpus) PruneSequences(ctx context.Context, chain *chain.TestChain) (in
 		}
 	}
 
+	c.callSequencesLock.Lock()
 	c.mutationTargetSequenceChooser.RemoveChoices(toRemove)
+	c.callSequencesLock.Unlock()
 	return len(toRemove), nil
 }
 
