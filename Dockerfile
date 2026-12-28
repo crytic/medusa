@@ -41,14 +41,15 @@ COPY --from=builder-python3 /venv /venv
 ENV PATH="$PATH:/venv/bin"
 
 # Include JS package managers, actions/setup-node can get confused if they're not around
+ARG NODE_VERSION=26.13.1
 RUN curl -fsSL https://raw.githubusercontent.com/tj/n/v10.1.0/bin/n -o n && \
     if [ ! "a09599719bd38af5054f87b8f8d3e45150f00b7b5675323aa36b36d324d087b9  n" = "$(sha256sum n)" ]; then \
         echo "N installer does not match expected checksum! exiting"; \
         exit 1; \
     fi && \
-    cat n | bash -s lts && rm n && \
+    bash n "${NODE_VERSION}" && rm n && \
     npm install -g n yarn && \
-    n stable --cleanup && n prune && npm --force cache clean
+    n prune && npm cache clean --force
 
 # Include medusa
 COPY --chown=root:root --from=medusa /usr/local/bin/medusa /usr/local/bin/medusa
