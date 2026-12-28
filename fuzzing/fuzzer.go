@@ -943,114 +943,49 @@ func defaultShrinkingValueMutatorFunc(fuzzer *Fuzzer, valueSet *valuegeneration.
 	return shrinkingValueMutator, nil
 }
 
-// spawnWorkersLoop is a method which spawns a config-defined amount of FuzzerWorker to carry out the fuzzing campaign.
-// This function exits when Fuzzer.ctx is cancelled.
+// spawnWorkersLoop keeps one goroutine per worker index across resets. An
+// index and its random stream may be reused only after WorkerDestroyed returns.
 func (f *Fuzzer) spawnWorkersLoop(baseTestChain *chain.TestChain) error {
-	// We create our fuzz workers in a loop, using a channel to block when we reach capacity.
-	// If we encounter any errors, we stop.
 	f.workers = make([]*FuzzerWorker, f.config.Fuzzing.Workers)
-	threadReserveChannel := make(chan struct{}, f.config.Fuzzing.Workers)
-
-	// Workers are "reset" when they hit some config-defined limit. They are destroyed and recreated at the same index.
-	// For now, we create our available index queue before initializing some providers and entering our main loop.
-	type availableWorkerSlot struct {
-		index          int
-		randomProvider *rand.Rand
-	}
-	availableWorkerSlotQueue := make([]availableWorkerSlot, f.config.Fuzzing.Workers)
-	availableWorkerIndexedLock := sync.Mutex{}
-	for i := 0; i < len(availableWorkerSlotQueue); i++ {
-		availableWorkerSlotQueue[i] = availableWorkerSlot{
-			index:          i,
-			randomProvider: randomutils.ForkRandomProvider(f.randomProvider),
+	var workers sync.WaitGroup
+	var once sync.Once
+	var firstErr error
+	fail := func(err error) {
+		if err != nil {
+			once.Do(func() {
+				firstErr = err
+				f.Terminate()
+			})
 		}
 	}
 
-	// Define a flag that indicates whether we have cancelled fuzzing or not
-	working := !utils.CheckContextDone(f.ctx)
-
-	// Create workers and start fuzzing.
-	var err error
-	for err == nil && working {
-		// Send an item into our channel to queue up a spot. This will block us if we hit capacity until a worker
-		// slot is freed up.
-		threadReserveChannel <- struct{}{}
-
-		// Pop a worker index off of our queue
-		availableWorkerIndexedLock.Lock()
-		workerSlotInfo := availableWorkerSlotQueue[0]
-		availableWorkerSlotQueue = availableWorkerSlotQueue[1:]
-		availableWorkerIndexedLock.Unlock()
-
-		// Run our goroutine. This should take our queued struct out of the channel once it's done,
-		// keeping us at our desired thread capacity. If we encounter an error, we store it and continue
-		// processing the cleanup logic to exit gracefully.
-		go func(workerSlotInfo availableWorkerSlot) {
-			// Create a new worker for this fuzzing.
-			worker, workerCreatedErr := newFuzzerWorker(f, workerSlotInfo.index, workerSlotInfo.randomProvider)
-			f.workers[workerSlotInfo.index] = worker
-			if err == nil && workerCreatedErr != nil {
-				err = workerCreatedErr
-			}
-
-			if err == nil {
-				// Publish an event indicating we created a worker.
-				workerCreatedErr = f.Events.WorkerCreated.Publish(FuzzerWorkerCreatedEvent{Worker: worker})
-				if err == nil && workerCreatedErr != nil {
-					err = workerCreatedErr
+	// Fork the shared random source on this goroutine before handing each
+	// provider off to its sole owner.
+	for index := range f.workers {
+		provider := randomutils.ForkRandomProvider(f.randomProvider)
+		workers.Go(func() {
+			for !utils.CheckContextDone(f.ctx) {
+				worker, err := newFuzzerWorker(f, index, provider)
+				if err != nil {
+					fail(err)
+					return
+				}
+				f.workers[index] = worker
+				err = f.Events.WorkerCreated.Publish(FuzzerWorkerCreatedEvent{Worker: worker})
+				var cancelled bool
+				if err == nil {
+					cancelled, err = worker.run(baseTestChain)
+				}
+				fail(err)
+				fail(f.Events.WorkerDestroyed.Publish(FuzzerWorkerDestroyedEvent{Worker: worker}))
+				if cancelled {
+					return
 				}
 			}
-
-			// Run the worker and check if we received a cancelled signal, or we encountered an error.
-			if err == nil {
-				ctxCancelled, workerErr := worker.run(baseTestChain)
-				if workerErr != nil {
-					err = workerErr
-				}
-
-				// If we received a cancelled signal, signal our exit from the working loop.
-				if working && ctxCancelled {
-					working = false
-				}
-			}
-
-			// Free our worker id before unblocking our channel, as a free one will be expected.
-			availableWorkerIndexedLock.Lock()
-			availableWorkerSlotQueue = append(availableWorkerSlotQueue, workerSlotInfo)
-			availableWorkerIndexedLock.Unlock()
-
-			// Publish an event indicating we destroyed a worker.
-			workerDestroyedErr := f.Events.WorkerDestroyed.Publish(FuzzerWorkerDestroyedEvent{Worker: worker})
-			if err == nil && workerDestroyedErr != nil {
-				err = workerDestroyedErr
-			}
-
-			// Unblock our channel by freeing our capacity of another item, making way for another worker.
-			<-threadReserveChannel
-		}(workerSlotInfo)
+		})
 	}
-
-	// Explicitly call cancel on our emergency context to ensure all threads exit if we encountered an error.
-	if err != nil {
-		f.Terminate()
-	}
-
-	// Wait for every worker to be freed, so we don't have a race condition when reporting the order
-	// of events to our test provider.
-	for {
-		// Obtain the count of free workers.
-		availableWorkerIndexedLock.Lock()
-		freeWorkers := len(availableWorkerSlotQueue)
-		availableWorkerIndexedLock.Unlock()
-
-		// We keep waiting until every worker is free
-		if freeWorkers == len(f.workers) {
-			break
-		} else {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	return err
+	workers.Wait()
+	return firstErr
 }
 
 // Start begins a fuzzing operation on the provided project configuration. This operation will not return until an error
