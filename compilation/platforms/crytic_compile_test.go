@@ -234,19 +234,21 @@ func TestCryticDirectoryNoArgs(t *testing.T) {
 
 	// Execute our tests in the given test path
 	testutils.ExecuteInDirectory(t, contractDirectory, func() {
-		// Run npm install
-		err := exec.Command("npm", "install").Run()
-		assert.NoError(t, err)
+		// Include npm output if fixture setup fails.
+		out, err := exec.Command("npm", "install").CombinedOutput()
+		if !assert.NoErrorf(t, err, "npm install failed:\n%s", string(out)) {
+			return
+		}
 
 		// Create our platform configuration and compile the project
 		config := NewCryticCompilationConfig(contractDirectory)
 		compilations, _, err := config.Compile()
 
-		// No failures
-		assert.NoError(t, err)
+		// Return through ExecuteInDirectory so it can restore the working directory.
+		if !assert.NoError(t, err) || !assert.Len(t, compilations, 2) {
+			return
+		}
 
-		// Two compilation objects
-		assert.EqualValues(t, 2, len(compilations))
 		// One source per compilation unit
 		assert.EqualValues(t, 1, len(compilations[0].SourcePathToArtifact))
 		assert.EqualValues(t, 1, len(compilations[1].SourcePathToArtifact))
