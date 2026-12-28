@@ -23,6 +23,9 @@ type SequenceResult struct {
 	// NewCoverage compares each call with the live corpus at that point. Previous calls in
 	// the preview do not update the corpus. All entries are false if coverage is disabled.
 	NewCoverage []bool `json:"newCoverage"`
+
+	// AddedToCorpus reports whether AddSequence submitted a new entry. Previews and duplicates return false.
+	AddedToCorpus bool `json:"addedToCorpus"`
 }
 
 // ExecuteSequence runs calls on a private clone of the current starting state. It leaves
@@ -36,6 +39,32 @@ func (f *Fuzzer) ExecuteSequence(inputs []CallInput) (*SequenceResult, error) {
 	}
 	defer session.active.Done()
 	result, _, err := session.execute(f, inputs)
+	return result, err
+}
+
+// AddSequence previews the calls and queues them for worker replay in the same campaign.
+// Duplicates return their preview with AddedToCorpus false. If persistence fails after insertion,
+// AddedToCorpus is true and the error describes the write failure. Resubmitting an
+// identical sequence retries pending writes without queueing it twice. Replay can be interrupted by
+// campaign shutdown. Returns ErrNoCampaignRunning if the campaign is unavailable.
+func (f *Fuzzer) AddSequence(inputs []CallInput) (*SequenceResult, error) {
+	session, err := f.acquireSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.active.Done()
+	result, sequence, err := session.execute(f, inputs)
+	if err != nil {
+		return nil, err
+	}
+	if f.ctx.Err() != nil {
+		return nil, ErrNoCampaignRunning
+	}
+	result.AddedToCorpus, err = f.corpus.AddExternalCallSequence(sequence)
+	if err == nil && !result.AddedToCorpus {
+		// A previous insertion may have succeeded in memory but failed to persist.
+		err = f.corpus.Flush()
+	}
 	return result, err
 }
 
