@@ -55,3 +55,26 @@ func TestDeployedContracts(t *testing.T) {
 		})
 	}
 }
+
+func TestDeployedContractsDestroyedDuringSetup(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/deployments/selfdestruct_init.sol",
+		configUpdates: func(cfg *config.ProjectConfig) {
+			cfg.Fuzzing.TargetContracts = []string{"InnerDeploymentFactory"}
+			cfg.Fuzzing.Testing.TestAllContracts = true
+			cfg.Slither.UseSlither = false
+		},
+		method: func(fc *fuzzerTestContext) {
+			t, runner := fc.t, fc.fuzzer
+			stop := errors.New("finished inspecting deployments")
+			runner.Events.FuzzerStarting.Subscribe(func(FuzzerStartingEvent) error {
+				contracts, err := runner.DeployedContracts()
+				require.NoError(t, err)
+				require.Len(t, contracts, 1)
+				require.Equal(t, "InnerDeploymentFactory", contracts[0].Name)
+				return stop
+			})
+			require.ErrorIs(t, runner.Start(), stop)
+		},
+	})
+}

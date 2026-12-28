@@ -49,6 +49,13 @@ func (f *Fuzzer) currentSessionLocked() (*sequenceSession, error) {
 			}
 		}
 	}
+	// A constructor can self-destruct before its creation finishes. Only the
+	// committed state tells us whether the target still has runtime code.
+	for address := range deployed {
+		if len(s.base.State().GetCode(address)) == 0 {
+			delete(deployed, address)
+		}
+	}
 	if err := f.applyGenesisContractMappings(deployed); err != nil {
 		return nil, err
 	}
