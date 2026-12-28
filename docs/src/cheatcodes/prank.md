@@ -2,9 +2,9 @@
 
 ## Description
 
-The `prank` cheatcode will set the `msg.sender` for _only the next call_ to the specified input address. Note that,
-contrary to [`prank` in Foundry](https://book.getfoundry.sh/cheatcodes/prank#description), calling the cheatcode contract will count as a
-valid "next call"
+The `prank` cheatcode sets `msg.sender` for the next external call. Calls to the cheatcode contract leave
+the prank active. Use `this.transferOwnership(...)` in the example below because an internal call keeps
+the current sender and leaves the prank unused.
 
 ## Example
 
@@ -25,9 +25,10 @@ contract TestContract {
         // Prank, change ownership, and verify
         address newOwner = address(456);
         cheats.prank(owner);
-        transferOwnership(newOwner);
+        this.transferOwnership(newOwner);
         assert(owner == newOwner);
     }
+}
 ```
 
 ## Function Signature
