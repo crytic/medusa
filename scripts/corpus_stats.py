@@ -10,6 +10,8 @@ def load_json_files_from_subdirectory(subdirectory):
             if file.endswith('.json'):
                 with open(os.path.join(root, file), 'r') as f:
                     data = json.load(f)
+                # Reports in the corpus tree are JSON objects, not call sequences.
+                if isinstance(data, list):
                     json_data.append(data)
     return json_data
 
