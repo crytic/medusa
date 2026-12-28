@@ -112,6 +112,11 @@ func (s *testCaseState) claimFailure() bool {
 	if s.failureClaimed || s.status == TestCaseStatusFailed {
 		return false
 	}
+	// Genesis mappings can execute without a deployment event. A failed call
+	// means this test is running even if the provider never saw a deployment.
+	if s.status == TestCaseStatusNotStarted {
+		s.status = TestCaseStatusRunning
+	}
 	s.failureClaimed = true
 	return true
 }
