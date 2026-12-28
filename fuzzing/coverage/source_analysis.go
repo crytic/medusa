@@ -8,8 +8,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/crytic/medusa-geth/core/vm"
@@ -65,12 +67,25 @@ func (s *SourceAnalysis) CoveredLineCount() int {
 
 // shouldExcludeFile checks if a file path matches any of the exclusion patterns
 func shouldExcludeFile(filePath string, exclusionPatterns []string) bool {
+	filePath = normalizeCoveragePath(filePath)
 	for _, pattern := range exclusionPatterns {
+		// Backslashes can also escape glob metacharacters. Only interpret them as
+		// separators in a Windows-style pattern with a literal path component.
+		if !strings.Contains(pattern, "/") && windowsCoveragePattern.MatchString(pattern) {
+			pattern = normalizeCoveragePath(pattern)
+		}
 		if matched, err := doublestar.Match(pattern, filePath); err == nil && matched {
 			return true
 		}
 	}
 	return false
+}
+
+var windowsCoveragePattern = regexp.MustCompile(`\\[^*?\[\]{}\\]`)
+
+// normalizeCoveragePath ensures exclusion patterns behave consistently across platforms and compiler-produced paths.
+func normalizeCoveragePath(path string) string {
+	return strings.ReplaceAll(filepath.ToSlash(path), "\\", "/")
 }
 
 // filterExcludedFiles removes files matching exclusion patterns from the source analysis.
