@@ -233,3 +233,14 @@ func TestComputeArtifactHash_PathAndCompilationOrderIndependent(t *testing.T) {
 		ComputeArtifactHash([]types.Compilation{movedSecond, movedFirst}),
 	)
 }
+
+func TestComputeArtifactHash_FieldBoundaries(t *testing.T) {
+	artifact := func(init, runtime []byte) string {
+		return ComputeArtifactHash([]types.Compilation{{SourcePathToArtifact: map[string]types.SourceArtifact{
+			"Example.sol": {Contracts: map[string]types.CompiledContract{
+				"Example": {InitBytecode: init, RuntimeBytecode: runtime},
+			}},
+		}}})
+	}
+	require.NotEqual(t, artifact([]byte{1}, []byte{2, 3}), artifact([]byte{1, 2}, []byte{3}))
+}
