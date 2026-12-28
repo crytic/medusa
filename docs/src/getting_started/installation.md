@@ -98,13 +98,13 @@ Pull the latest Docker image from GitHub Container Registry:
 docker pull ghcr.io/crytic/medusa
 ```
 
-Run medusa in a container:
+From the project directory, run Medusa inside the container.
 
 ```shell
-docker run -it --rm -v $(pwd):/src ghcr.io/crytic/medusa <command>
+docker run --rm -it -v "$PWD:/src" -w /src ghcr.io/crytic/medusa medusa fuzz
 ```
 
-This will mount your current directory to `/src` in the container and run the specified medusa command.
+Docker mounts your current directory at `/src`. The `-w /src` option lets Medusa find the project configuration there.
 
 ## Building from source
 
