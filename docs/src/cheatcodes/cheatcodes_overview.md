@@ -94,6 +94,8 @@ interface IStdCheats {
     function expectRevert(address reverter, uint64 count) external;
     function expectRevert(bytes4 revertData, address reverter, uint64 count) external;
     function expectRevert(bytes calldata revertData, address reverter, uint64 count) external;
+    function expectPartialRevert(bytes4 revertData) external;
+    function expectPartialRevert(bytes4 revertData, address reverter) external;
 
     // Take a snapshot of the current state of the EVM
     function snapshot() external returns (uint256);

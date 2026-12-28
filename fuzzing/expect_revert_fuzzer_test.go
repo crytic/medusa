@@ -81,6 +81,7 @@ func TestExpectRevertCheatCodePassingCases(t *testing.T) {
 	targets := []string{
 		"testAllOverloads()",
 		"testExactData()",
+		"testPartialData()",
 		"testErrorString()",
 		"testCountZeroAndTwo()",
 		"testSkipsConsoleAndOtherCheatCalls()",
@@ -108,6 +109,8 @@ func TestExpectRevertCheatCodeFailureCases(t *testing.T) {
 		"testFailExactSelectorIsNotPartial()",
 		"testFailSelectorIsNotAReason()",
 		"testFailWrongReverter()",
+		"testFailPartialWrongSelector()",
+		"testFailPartialWrongReverter()",
 		"testFailDuplicateExpectation()",
 		"testFailDanglingExpectation()",
 		"testFailShortCount()",

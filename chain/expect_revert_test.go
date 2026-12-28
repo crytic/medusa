@@ -18,6 +18,7 @@ type expectRevertRegistrationTestCase struct {
 	arguments  []any
 	data       []byte
 	hasData    bool
+	partial    bool
 	reverter   *common.Address
 	remaining  uint64
 	allowCount bool
@@ -130,6 +131,25 @@ func TestExpectRevertCheatCodeRegistrations(t *testing.T) {
 			remaining:  2,
 			allowCount: true,
 		},
+		{
+			signature: "expectPartialRevert(bytes4)",
+			selector:  "11fb5b9c",
+			arguments: []any{revertSelector},
+			data:      revertSelector[:],
+			hasData:   true,
+			partial:   true,
+			remaining: 1,
+		},
+		{
+			signature: "expectPartialRevert(bytes4,address)",
+			selector:  "51aa008a",
+			arguments: []any{revertSelector, reverter},
+			data:      revertSelector[:],
+			hasData:   true,
+			partial:   true,
+			reverter:  &reverter,
+			remaining: 1,
+		},
 	}
 
 	for _, test := range tests {
@@ -162,6 +182,7 @@ func TestExpectRevertCheatCodeRegistrations(t *testing.T) {
 			require.NotNil(t, owner.expectRevert)
 			require.Equal(t, test.data, owner.expectRevert.data)
 			require.Equal(t, test.hasData, owner.expectRevert.hasData)
+			require.Equal(t, test.partial, owner.expectRevert.clone().partial)
 			require.Equal(t, strings.HasPrefix(test.signature, "expectRevert(bytes4"), owner.expectRevert.clone().fixedBytes)
 			require.Equal(t, test.remaining, owner.expectRevert.remaining)
 			require.Equal(t, test.allowCount, owner.expectRevert.allowCount)
@@ -178,7 +199,7 @@ func TestExpectRevertCheatCodeRegistrations(t *testing.T) {
 	require.NoError(t, err)
 	registered := 0
 	for signature := range contract.Abi().Methods {
-		if strings.HasPrefix(signature, "expectRevert") {
+		if strings.HasPrefix(signature, "expectRevert") || strings.HasPrefix(signature, "expectPartialRevert") {
 			registered++
 		}
 	}
@@ -249,6 +270,39 @@ func TestExpectRevertMatcher(t *testing.T) {
 				data: []byte("boom"), hasData: true, fixedBytes: true, remaining: 1,
 			},
 			result:  vm.CallFrameResult{Output: errorBoom, Err: revertErr},
+			matches: false,
+		},
+		{
+			name: "partial selector",
+			expectation: &expectRevertExpectation{
+				data:      selector,
+				hasData:   true,
+				partial:   true,
+				remaining: 1,
+			},
+			result:  vm.CallFrameResult{Output: append(bytes.Clone(selector), 0x01, 0x02), Err: revertErr},
+			matches: true,
+		},
+		{
+			name: "partial selector rejects another selector",
+			expectation: &expectRevertExpectation{
+				data:      selector,
+				hasData:   true,
+				partial:   true,
+				remaining: 1,
+			},
+			result:  vm.CallFrameResult{Output: otherSelector, Err: revertErr},
+			matches: false,
+		},
+		{
+			name: "partial selector requires four actual bytes",
+			expectation: &expectRevertExpectation{
+				data:      selector,
+				hasData:   true,
+				partial:   true,
+				remaining: 1,
+			},
+			result:  vm.CallFrameResult{Output: selector[:3], Err: revertErr},
 			matches: false,
 		},
 		{
