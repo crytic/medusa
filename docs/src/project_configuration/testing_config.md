@@ -1,6 +1,6 @@
 # Testing Configuration
 
-The testing configuration can be broken down into a few subcomponents:
+The `fuzzing.testing` object in `medusa.json` contains four groups of settings.
 
 - **High-level configuration**: Configures global testing parameters, regardless of the type of testing.
 - **Assertion testing configuration**: Configures what kind of EVM panics should be treated as a failing fuzz test.
@@ -88,6 +88,8 @@ contract MyContract {
 
 ## Assertion Testing Configuration
 
+These options live under `fuzzing.testing.assertionTesting`.
+
 ### `enabled`
 
 - **Type**: Boolean
@@ -163,6 +165,8 @@ contract MyContract {
 
 ## Property Testing Configuration
 
+These options live under `fuzzing.testing.propertyTesting`.
+
 ### `enabled`
 
 - **Type**: Boolean
@@ -179,6 +183,8 @@ contract MyContract {
 
 ## Optimization Testing Configuration
 
+These options live under `fuzzing.testing.optimizationTesting`.
+
 ### `enabled`
 
 - **Type**: Boolean
@@ -189,5 +195,5 @@ contract MyContract {
 
 - **Type**: [String]
 - **Description**: The list of prefixes that the fuzzer will use to determine whether a given function is an optimization
-  test or not. For example, if `optimize_` is a test prefix, then any function name in the form `optimize_*` may be a property test.
+  test or not. For example, if `optimize_` is a test prefix, then any function name in the form `optimize_*` may be an optimization test.
 - **Default**: `[optimize_]`
