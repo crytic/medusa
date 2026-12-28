@@ -247,6 +247,7 @@ func newTestChainWithStateFactory(
 	if testChainConfig.CheatCodeConfig.CheatCodesEnabled {
 		chain.AddTracer(cheatTracer.NativeTracer(), true, true)
 		cheatTracer.bindToChain(chain)
+		chain.vmConfigExtensions.CallCallerOverride = cheatTracer.overrideCallCaller
 	}
 
 	// Obtain the state for the genesis block and set it as the chain's current state.

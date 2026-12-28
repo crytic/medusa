@@ -6,6 +6,9 @@ The `prank` cheatcode sets `msg.sender` for the next external call. Calls to the
 the prank active. Use `this.transferOwnership(...)` in the example below because an internal call keeps
 the current sender and leaves the prank unused.
 
+For a `CALL` that sends ETH, Medusa deducts the value from the pranked sender's balance. The sender needs
+enough ETH for the transfer. Calls to the cheatcode and console addresses do not consume a one-shot prank.
+
 ## Example
 
 ```solidity

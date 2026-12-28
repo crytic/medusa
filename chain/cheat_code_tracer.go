@@ -34,12 +34,33 @@ type cheatCodeTracer struct {
 	nativeTracer *TestChainTracer
 }
 
+type cheatCodePrankData struct {
+	// enabled describes whether this prank is currently active.
+	enabled bool
+	// persistent distinguishes startPrank from one-shot prank.
+	persistent bool
+	// msgSender describes the msg.sender to spoof for this prank.
+	msgSender common.Address
+	// txOrigin describes the tx.origin to spoof for this prank.
+	// TODO: This is currently unused because tx.origin spoofing is unsupported.
+	txOrigin *common.Address
+	// delegateCall indicates whether the prank applies to delegate calls.
+	// TODO: This is currently unused because delegate-call prank support is unfinished.
+	delegateCall bool
+	// owner is the exact call frame that armed this prank. A startPrank only
+	// applies to direct calls made by that frame.
+	owner *cheatCodeTracerCallFrame
+}
+
 // cheatCodeTracerCallFrame represents per-call-frame data traced by a cheatCodeTracer.
 type cheatCodeTracerCallFrame struct {
-	// onNextFrameEnterHooks describes hooks which will be executed the next time this call frame executes a call,
-	// creating "the next call frame".
-	// The hooks are executed as a queue on entry.
-	onNextFrameEnterHooks types.GenericHookFuncs
+	// callCallerOverrides describes CALL caller overrides armed by this exact
+	// frame. Entries retain arm order so the last active prank wins.
+	callCallerOverrides []*cheatCodePrankData
+
+	// prankedCaller is consumed on the first opcode of a non-CALL frame.
+	prankedCaller *common.Address
+
 	// onNextFrameExitRestoreHooks describes hooks which will be executed the next time this call frame executes a call,
 	// and exits it, "exiting the next call frame".
 	// The hooks are executed as a stack on exit (to support revert operations).
@@ -141,6 +162,42 @@ func (t *cheatCodeTracer) TopLevelCallFrame() *cheatCodeTracerCallFrame {
 	return t.callFrames[0]
 }
 
+// overrideCallCaller resolves prank and startPrank before CALL uses its caller
+// for tracing, balance checks, value transfer, and child-frame construction.
+func (t *cheatCodeTracer) overrideCallCaller(context vm.CallCallerOverrideContext) common.Address {
+	if caller := t.CurrentCallFrame().takePrank(context.To); caller != nil {
+		return *caller
+	}
+	return context.From
+}
+
+// takePrank selects the last active override and consumes one-shot entries at
+// frame entry, even if a precompile or an empty account executes no opcodes.
+func (frame *cheatCodeTracerCallFrame) takePrank(to common.Address) *common.Address {
+	if frame == nil || to == StandardCheatcodeContractAddress || to == ConsoleLogContractAddress {
+		return nil
+	}
+
+	var caller *common.Address
+	retained := frame.callCallerOverrides[:0]
+	for _, prank := range frame.callCallerOverrides {
+		if !prank.enabled || prank.owner != frame {
+			continue
+		}
+		caller = &prank.msgSender
+		if prank.persistent {
+			retained = append(retained, prank)
+		} else {
+			// One-shot pranks are consumed by this call attempt, including an
+			// insufficient-balance failure or callee revert.
+			prank.enabled = false
+		}
+	}
+	clear(frame.callCallerOverrides[len(retained):])
+	frame.callCallerOverrides = retained
+	return caller
+}
+
 // OnTxStart is called upon the start of transaction execution, as defined by tracers.Tracer.
 func (t *cheatCodeTracer) OnTxStart(vm *tracing.VMContext, tx *coretypes.Transaction, from common.Address) {
 	// Reset our capture state
@@ -175,11 +232,17 @@ func (t *cheatCodeTracer) OnEnter(depth int, typ byte, from common.Address, to c
 		t.callDepth++
 	}
 
+	// CALL selected its payer before the EVM entered the frame. Other
+	// operations still need their sender selected before the first opcode.
+	if !isTopLevelFrame {
+		switch vm.OpCode(typ) {
+		case vm.CALLCODE, vm.DELEGATECALL, vm.STATICCALL, vm.CREATE, vm.CREATE2:
+			callFrameData.prankedCaller = t.callFrames[t.callDepth-1].takePrank(to)
+		}
+	}
 	// Append our new call frame
 	t.callFrames = append(t.callFrames, callFrameData)
 
-	// Note: We do not execute events for "next frame enter" here, as we do not yet have scope information.
-	// Those events are executed when the first EVM instruction is executed in the new scope.
 }
 
 // OnExit is called after a call to finalize tracing completes for the top of a call frame, as defined by tracers.Tracer.
@@ -228,9 +291,15 @@ func (t *cheatCodeTracer) OnOpcode(pc uint64, op byte, gas, cost uint64, scope t
 	currentCallFrame.vmReturnData = rData
 	currentCallFrame.vmErr = err
 
-	// We execute our entered next frame hooks here (from our previous call frame), as we now have scope information.
-	if t.callDepth > 0 {
-		t.callFrames[t.callDepth-1].onNextFrameEnterHooks.Execute(true, true)
+	// Apply the selected caller once. Reapplying a persistent prank on every
+	// opcode would overwrite a later one-shot override in the same frame.
+	if caller := currentCallFrame.prankedCaller; caller != nil {
+		currentCallFrame.prankedCaller = nil
+		if contract := vm.ContractFromScope(scope); contract != nil {
+			original := contract.Caller()
+			contract.SetCaller(*caller)
+			currentCallFrame.onFrameExitRestoreHooks.Push(func() { contract.SetCaller(original) })
+		}
 	}
 }
 
