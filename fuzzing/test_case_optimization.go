@@ -123,6 +123,12 @@ func (t *OptimizationTestCase) recordHigherValue(value *big.Int, callSequence ca
 	t.value = new(big.Int).Set(value)
 	t.callSequence = snapshotResultSequence(callSequence)
 	t.trace = nil
+	// A different worker may take the request before the originating
+	// worker has finished running its other post-call hooks. Retracing must
+	// not modify either the live calls or the published result.
+	if shrinkRequest != nil {
+		shrinkRequest.CallSequenceToShrink = *snapshotResultSequence(shrinkRequest.CallSequenceToShrink)
+	}
 	t.shrinkCallSequenceRequest = shrinkRequest
 	return true
 }
