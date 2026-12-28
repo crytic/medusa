@@ -137,3 +137,31 @@ func TestExternalABI(t *testing.T) {
 	require.NoError(t, reloaded.Initialize(base, nil))
 	check(reloaded, ReplaySeed)
 }
+
+func TestExternalABIStrings(t *testing.T) {
+	contract, err := abi.JSON(strings.NewReader(`[{"type":"function","name":"put","inputs":[{"type":"string[]"}]}]`))
+	require.NoError(t, err)
+	method := contract.Methods["put"]
+	c, err := NewCorpus("")
+	require.NoError(t, err)
+	submit := func(text string) (bool, error) {
+		args := &calls.CallMessageDataAbiValues{Method: &method, InputValues: []any{[]string{text}}}
+		call := calls.NewCallMessageWithAbiValueData(common.Address{2}, &common.Address{1}, 0, new(big.Int), 100000, big.NewInt(1), new(big.Int), new(big.Int), args)
+		return c.AddExternalCallSequence(calls.CallSequence{{Call: call}})
+	}
+	added, err := submit("a\xffb")
+	require.ErrorContains(t, err, "JSON serialization")
+	require.False(t, added)
+	require.Empty(t, c.callSequenceFiles.files)
+	require.Nil(t, c.UnexecutedCallSequence())
+	added, err = submit("a\x00b")
+	require.NoError(t, err)
+	require.True(t, added)
+	queued, _ := c.NextReplay()
+	require.NotNil(t, queued)
+	call := (*queued)[0].Call
+	require.NoError(t, call.DataAbiValues.Resolve(contract))
+	packed, err := call.DataAbiValues.Pack()
+	require.NoError(t, err)
+	require.Equal(t, call.Data, packed)
+}

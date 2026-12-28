@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/crytic/medusa-geth/accounts/abi"
 	"github.com/crytic/medusa-geth/common"
 	"github.com/crytic/medusa-geth/crypto"
 	"github.com/crytic/medusa/chain"
@@ -455,16 +456,8 @@ func (c *Corpus) addCallSequenceLocked(sequenceFiles *corpusDirectory[calls.Call
 func (c *Corpus) AddExternalCallSequence(sequence calls.CallSequence) (bool, error) {
 	// Store the same detached representation as a corpus loaded from disk. The worker resolves
 	// its own copy against its deployed contracts and can modify that copy during replay.
-	data, err := encodeExternalSequence(sequence)
+	stored, replay, err := externalSequenceCopies(sequence)
 	if err != nil {
-		return false, err
-	}
-	var stored calls.CallSequence
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return false, err
-	}
-	var replay calls.CallSequence
-	if err := json.Unmarshal(data, &replay); err != nil {
 		return false, err
 	}
 	added, err := c.addCallSequenceLocked(c.callSequenceFiles, stored, false, nil, replay)
@@ -474,48 +467,79 @@ func (c *Corpus) AddExternalCallSequence(sequence calls.CallSequence) (bool, err
 	return true, c.Flush()
 }
 
-// encodeExternalSequence checks the values before hashing or publishing the sequence.
-func encodeExternalSequence(sequence calls.CallSequence) (data []byte, err error) {
+// externalSequenceCopies validates the submitted calls and produces independent copies
+// for the corpus and the replay queue. Neither copy retains the caller's ABI pointers.
+func externalSequenceCopies(sequence calls.CallSequence) (stored, replay calls.CallSequence, err error) {
 	// geth ABI packing uses reflection and can panic for typed nil arguments.
 	// Only recover while validating caller input, before acquiring the corpus lock.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			data = nil
+			stored, replay = nil, nil
 			err = fmt.Errorf("invalid call sequence: %v", recovered)
 		}
 	}()
 	if len(sequence) == 0 {
-		return nil, fmt.Errorf("cannot queue an empty sequence")
+		return nil, nil, fmt.Errorf("cannot queue an empty sequence")
 	}
 	for i, element := range sequence {
 		if element == nil || element.Call == nil {
-			return nil, fmt.Errorf("call %d is missing", i+1)
+			return nil, nil, fmt.Errorf("call %d is missing", i+1)
 		}
 		call := element.Call
 		for _, value := range []*big.Int{call.Value, call.GasPrice, call.GasFeeCap, call.GasTipCap} {
 			if value == nil || value.Sign() < 0 || value.BitLen() > 256 {
-				return nil, fmt.Errorf("call %d requires unsigned 256-bit value and gas fields", i+1)
+				return nil, nil, fmt.Errorf("call %d requires unsigned 256-bit value and gas fields", i+1)
 			}
 		}
 		if call.DataAbiValues != nil {
 			if call.To == nil {
-				return nil, fmt.Errorf("call %d cannot bind ABI values for contract creation", i+1)
+				return nil, nil, fmt.Errorf("call %d cannot bind ABI values for contract creation", i+1)
 			}
 			method := call.DataAbiValues.Method
 			if method == nil || method.Sig == "" || !bytes.Equal(method.ID, crypto.Keccak256([]byte(method.Sig))[:4]) {
-				return nil, fmt.Errorf("call %d requires a resolvable ABI method signature", i+1)
+				return nil, nil, fmt.Errorf("call %d requires a resolvable ABI method signature", i+1)
 			}
 			data, err := call.DataAbiValues.Pack()
 			if err != nil {
-				return nil, fmt.Errorf("call %d: %w", i+1, err)
+				return nil, nil, fmt.Errorf("call %d: %w", i+1, err)
 			}
 			if !bytes.Equal(data, call.Data) {
-				return nil, fmt.Errorf("call %d has inconsistent ABI values and calldata", i+1)
+				return nil, nil, fmt.Errorf("call %d has inconsistent ABI values and calldata", i+1)
 			}
 		}
 	}
 
-	return json.Marshal(sequence)
+	data, err := json.Marshal(sequence)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, nil, err
+	}
+	if err := json.Unmarshal(data, &replay); err != nil {
+		return nil, nil, err
+	}
+
+	// JSON can replace invalid UTF-8 in a Solidity string without reporting an error.
+	// Resolve a temporary copy and check that replay will still pack the original bytes.
+	for i, element := range sequence {
+		if element.Call.DataAbiValues == nil {
+			continue
+		}
+		method := element.Call.DataAbiValues.Method
+		values := *replay[i].Call.DataAbiValues
+		if err := values.Resolve(abi.ABI{Methods: map[string]abi.Method{method.Name: *method}}); err != nil {
+			return nil, nil, fmt.Errorf("call %d: %w", i+1, err)
+		}
+		packed, err := values.Pack()
+		if err != nil {
+			return nil, nil, fmt.Errorf("call %d: %w", i+1, err)
+		}
+		if !bytes.Equal(packed, element.Call.Data) {
+			return nil, nil, fmt.Errorf("call %d ABI values change during JSON serialization", i+1)
+		}
+	}
+	return stored, replay, nil
 }
 
 // AddTestResultCallSequence adds a call sequence recorded to the corpus due to a test case provider flagging it to be
