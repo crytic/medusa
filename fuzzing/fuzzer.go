@@ -89,6 +89,10 @@ type Fuzzer struct {
 	// corpus stores a list of transaction sequences that can be used for coverage-guided fuzzing
 	corpus *corpus.Corpus
 
+	// sessionLock protects the active session and its deployment cache.
+	sessionLock sync.Mutex
+	session     *sequenceSession
+
 	// revertReporter tracks per-function reversion metrics, if enabled
 	revertReporter *reverts.RevertReporter
 
@@ -1154,6 +1158,16 @@ func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
 		f.logger.Error("Error starting corpus pruner", err)
 		return err
 	}
+
+	// Expose the initialized chain to observers, including FuzzerStarting subscribers.
+	f.sessionLock.Lock()
+	f.session = &sequenceSession{base: baseTestChain}
+	f.sessionLock.Unlock()
+	defer func() {
+		f.sessionLock.Lock()
+		f.session = nil
+		f.sessionLock.Unlock()
+	}()
 
 	// Log the start of our fuzzing campaign.
 	f.logger.Info("Fuzzing with ", colors.Bold, f.config.Fuzzing.Workers, colors.Reset, " workers")
