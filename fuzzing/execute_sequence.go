@@ -57,7 +57,8 @@ func (f *Fuzzer) ExecuteSequence(inputs []CallInput) (*SequenceResult, error) {
 
 // AddSequence previews the calls and queues them for worker replay in the same campaign.
 // Duplicates return their preview with AddedToCorpus false. If persistence fails after insertion,
-// AddedToCorpus is true and the error describes the write failure. Replay can be interrupted by
+// AddedToCorpus is true and the error describes the write failure. Resubmitting an
+// identical sequence retries pending writes without queueing it twice. Replay can be interrupted by
 // campaign shutdown. Returns ErrNoCampaignRunning if the campaign is unavailable.
 func (f *Fuzzer) AddSequence(inputs []CallInput) (*SequenceResult, error) {
 	session, err := f.acquireSession()
@@ -73,6 +74,10 @@ func (f *Fuzzer) AddSequence(inputs []CallInput) (*SequenceResult, error) {
 		return nil, ErrNoCampaignRunning
 	}
 	result.AddedToCorpus, err = f.corpus.AddExternalCallSequence(sequence)
+	if err == nil && !result.AddedToCorpus {
+		// A previous insertion may have succeeded in memory but failed to persist.
+		err = f.corpus.Flush()
+	}
 	return result, err
 }
 
