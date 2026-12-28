@@ -27,7 +27,9 @@ func TestRemoveRevertsPreservesDelays(t *testing.T) {
 		{"no reverts", []callInfo{{0, 5, false}, {1, 2, false}}, []callInfo{{0, 5, false}, {1, 2, false}}},
 		{"consecutive reverts", []callInfo{{1, 1, false}, {2, 10, true}, {3, 20, true}, {4, 30, false}, {1, 1, false}}, []callInfo{{1, 1, false}, {9, 60, false}, {1, 1, false}}},
 		{"revert before last call", []callInfo{{1, 1, false}, {2, 10, true}, {3, 20, true}}, []callInfo{{1, 1, false}, {5, 30, true}}},
-		{"unused timestamp delays", []callInfo{{1, 1, false}, {0, 10, true}, {2, 20, true}, {0, 30, false}}, []callInfo{{1, 1, false}, {2, 20, false}}},
+		{"timestamp-only delays", []callInfo{{1, 1, false}, {0, 10, true}, {2, 20, true}, {0, 30, false}}, []callInfo{{1, 1, false}, {4, 60, false}}},
+		{"timestamp-only revert before an undelayed failure", []callInfo{{0, 0, false}, {0, 37, true}, {0, 0, true}}, []callInfo{{0, 0, false}, {1, 37, true}}},
+		{"revert in the same block", []callInfo{{1, 1, false}, {0, 0, true}, {0, 0, false}}, []callInfo{{1, 1, false}, {0, 0, false}}},
 		{"limited number delay", []callInfo{{1, 1, false}, {50, 10, true}, {1, 20, false}}, []callInfo{{1, 1, false}, {11, 30, false}}},
 		{"first call without delays", []callInfo{{0, 0, true}, {2, 10, false}}, []callInfo{{3, 11, false}}},
 	}
