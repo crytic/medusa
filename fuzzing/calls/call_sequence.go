@@ -224,6 +224,11 @@ func (cse *CallSequenceElement) DecodedReturnValues() ([]any, error) {
 		return nil, err
 	}
 
+	// A creation transaction can return runtime code without an ABI method.
+	if method == nil {
+		return nil, nil
+	}
+
 	// Retrieve the ABI-encoded return data
 	encodedReturnData := cse.ChainReference.Block.MessageResults[cse.ChainReference.TransactionIndex].ExecutionResult.ReturnData
 	if len(encodedReturnData) == 0 {
