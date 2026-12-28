@@ -196,6 +196,7 @@ func newTestChainWithStateFactory(
 		if err != nil {
 			return nil, err
 		}
+		vmConfigExtensions.CallFrameResultOverride = cheatTracer.overrideCallFrameResult
 		for _, cheatContract := range cheatContracts {
 			genesisDefinition.Alloc[cheatContract.address] = gethTypes.Account{
 				Balance: big.NewInt(0),

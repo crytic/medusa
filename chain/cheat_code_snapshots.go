@@ -68,7 +68,7 @@ func (t *cheatCodeTracer) revertToStateSnapshot(value *big.Int) (bool, *cheatCod
 	}
 	token := value.Uint64()
 	snapshot, ok := t.stateSnapshots[token]
-	if !ok || !t.canRevertToStateSnapshot(snapshot) {
+	if !ok || t.expectRevertFailed || !t.canRevertToStateSnapshot(snapshot) {
 		return false, nil
 	}
 

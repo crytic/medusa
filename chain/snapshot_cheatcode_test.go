@@ -141,6 +141,10 @@ func TestCheatCodeSnapshotChildRollbackInvalidatesToken(t *testing.T) {
 		err  error
 	}{
 		{name: "raw revert", err: vm.ErrExecutionReverted},
+		{
+			name: "synthetic expectRevert failure",
+			err:  expectRevertAssertionFailure(vm.CallFrameResult{}).Err,
+		},
 	} {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
@@ -191,7 +195,10 @@ func TestCheatCodeSnapshotRejectsUnsafeNestedRewind(t *testing.T) {
 	token := tracer.createStateSnapshot()
 
 	owner := newCheatCodeTracerCallFrame()
+	owner.expectRevert = &expectRevertExpectation{remaining: 1}
 	target := newCheatCodeTracerCallFrame()
+	tracer.onExpectedRevertFrameEnter(target, owner, common.HexToAddress("0x1234"))
+	require.True(t, target.isExpectedRevertTarget)
 	cheatFrame := newCheatCodeTracerCallFrame()
 	tracer.callFrames = []*cheatCodeTracerCallFrame{owner, target, cheatFrame}
 	tracer.callDepth = 2
@@ -199,6 +206,7 @@ func TestCheatCodeSnapshotRejectsUnsafeNestedRewind(t *testing.T) {
 	reverted, rawReturnData := tracer.revertToStateSnapshot(new(big.Int).SetUint64(token))
 	require.False(t, reverted)
 	require.Nil(t, rawReturnData)
+	require.False(t, tracer.expectRevertFailed)
 	require.Contains(t, tracer.stateSnapshots, token)
 }
 
@@ -221,6 +229,28 @@ func TestCheatCodeSnapshotAllowsSameScopeRewind(t *testing.T) {
 	require.True(t, reverted)
 	require.Nil(t, rawReturnData)
 	require.NotContains(t, tracer.stateSnapshots, token)
+}
+
+func TestCheatCodeSnapshotDoesNotRewindAfterExpectedRevertFailure(t *testing.T) {
+	t.Parallel()
+
+	testChain, _ := createChain(t)
+	t.Cleanup(testChain.Close)
+	tracer := snapshotCheatCodeTracerForTest(t, testChain)
+	owner := newCheatCodeTracerCallFrame()
+	tracer.callFrames = []*cheatCodeTracerCallFrame{
+		owner,
+		newCheatCodeTracerCallFrame(),
+	}
+	tracer.callDepth = 1
+	token := tracer.createStateSnapshot()
+
+	tracer.callFrames[1] = newCheatCodeTracerCallFrame()
+	tracer.expectRevertFailed = true
+	reverted, rawReturnData := tracer.revertToStateSnapshot(new(big.Int).SetUint64(token))
+	require.False(t, reverted)
+	require.Nil(t, rawReturnData)
+	require.Contains(t, tracer.stateSnapshots, token)
 }
 
 func TestCheatCodeSnapshotRestoresManagedStateThroughHandlers(t *testing.T) {

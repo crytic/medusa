@@ -59,6 +59,10 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 	if err != nil {
 		return nil, err
 	}
+	typeBytes4, err := abi.NewType("bytes4", "", nil)
+	if err != nil {
+		return nil, err
+	}
 	typeBytes32, err := abi.NewType("bytes32", "", nil)
 	if err != nil {
 		return nil, err
@@ -91,6 +95,8 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 	if err != nil {
 		return nil, err
 	}
+
+	addExpectRevertCheatCodes(contract, typeBytes4, typeBytes, typeAddress, typeUint64)
 
 	// Warp: Sets VM timestamp. Note that this _permanently_ updates the block timestamp for the remainder of the
 	// chain's lifecycle.
