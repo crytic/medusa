@@ -105,8 +105,10 @@ func TestFailureClaimReplayHookError(t *testing.T) {
 }
 
 func TestFailureClaimInterrupted(t *testing.T) {
-	state := &testCaseState{status: TestCaseStatusRunning}
+	// A genesis-mapped contract can fail before the provider sees a deployment.
+	state := &testCaseState{status: TestCaseStatusNotStarted}
 	require.True(t, state.claimFailure())
+	require.Equal(t, TestCaseStatusRunning, state.Status())
 	// Providers normally mark running tests as passed when the campaign stops.
 	require.False(t, state.transitionStatus(TestCaseStatusRunning, TestCaseStatusPassed))
 	require.Equal(t, TestCaseStatusRunning, state.Status())
