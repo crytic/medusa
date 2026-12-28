@@ -1,0 +1,124 @@
+package fuzzing
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+
+	"github.com/crytic/medusa/chain"
+	"github.com/crytic/medusa/fuzzing/calls"
+	"github.com/crytic/medusa/fuzzing/config"
+	"github.com/crytic/medusa/fuzzing/coverage"
+	"github.com/crytic/medusa/fuzzing/executiontracer"
+	"github.com/crytic/medusa/fuzzing/report"
+)
+
+// SequenceResult describes what happened when a call sequence supplied from outside the fuzzer was executed.
+type SequenceResult struct {
+	// Calls describes each call which was executed, with its execution trace. Each call has the fields of a corpus
+	// call sequence element.
+	Calls []report.Call `json:"calls"`
+
+	// NewCoverage compares each call with the live corpus at that point. Previous calls in
+	// the preview do not update the corpus. All entries are false if coverage is disabled.
+	NewCoverage []bool `json:"newCoverage"`
+}
+
+// ExecuteSequence runs calls on a private clone of the current starting state. It leaves
+// worker state, corpus coverage and test results unchanged. Setup transactions are replayed
+// on each clone. External effects of enabled cheatcodes are outside the chain snapshot.
+// Returns ErrNoCampaignRunning when no campaign is available.
+func (f *Fuzzer) ExecuteSequence(inputs []CallInput) (*SequenceResult, error) {
+	session, err := f.acquireSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.active.Done()
+	result, _, err := session.execute(f, inputs)
+	return result, err
+}
+
+// execute builds the entire sequence before running its first call.
+func (s *sequenceSession) execute(f *Fuzzer, inputs []CallInput) (*SequenceResult, calls.CallSequence, error) {
+	if len(inputs) == 0 {
+		return nil, nil, errors.New("a call sequence needs at least one call")
+	}
+	sequence := make(calls.CallSequence, len(inputs))
+	for i, input := range inputs {
+		element, err := s.buildElement(f, input)
+		if err != nil {
+			return nil, nil, fmt.Errorf("call %d: %w", i+1, err)
+		}
+		sequence[i] = element
+	}
+
+	// Use a fresh chain even if a previous preview exited mid-block or called a cheatcode.
+	clone, err := s.base.Clone(func(initial *chain.TestChain) error {
+		initial.Labels = maps.Clone(s.base.Labels)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer clone.Close()
+	if f.config.Fuzzing.CoverageEnabled {
+		tracer := coverage.NewCoverageTracerWithRuntimeBytecodeResolver(f.coverageRuntimeBytecodeResolver)
+		tracer.SetInitialContractsSet(&s.initialContracts)
+		clone.AddTracer(tracer.NativeTracer(), true, false)
+	}
+	tracer := executiontracer.NewExecutionTracer(f.contractDefinitions, clone, config.VeryVeryVerbose)
+	defer tracer.Close()
+	result := &SequenceResult{NewCoverage: make([]bool, len(inputs))}
+	fetch := func(i int) (*calls.CallSequenceElement, error) {
+		if f.ctx.Err() != nil {
+			return nil, ErrNoCampaignRunning
+		}
+		if i == len(sequence) {
+			return nil, nil
+		}
+		if err := validateSequenceDelay(clone, sequence[i]); err != nil {
+			return nil, fmt.Errorf("call %d: %w", i+1, err)
+		}
+		sequence[i].Call.FillFromTestChainProperties(clone)
+		return sequence[i], nil
+	}
+	after := func(executed calls.CallSequence) (bool, error) {
+		i := len(executed) - 1
+		last := executed[i]
+		message := last.ChainReference.MessageResults()
+		if chain.IsAssumeResult(message.ExecutionResult) {
+			return false, fmt.Errorf("call %d was rejected by vm.assume", i+1)
+		}
+		last.ExecutionTrace = tracer.GetTrace(message.Receipt.TxHash)
+		result.NewCoverage[i] = f.corpus.CoverageMaps().HasNewCoverage(coverage.GetCoverageTracerResults(message))
+		return false, nil
+	}
+	executed, err := calls.ExecuteCallSequenceIteratively(clone, fetch, after, tracer.NativeTracer())
+	if err != nil {
+		return nil, nil, err
+	}
+	result.Calls, err = report.NewCalls(executed)
+	if err != nil {
+		return nil, nil, err
+	}
+	return result, executed, nil
+}
+
+// validateSequenceDelay mirrors the replay rules, including the minimum step for
+// a new block and the timestamp cap on block number advances.
+func validateSequenceDelay(c *chain.TestChain, call *calls.CallSequenceElement) error {
+	number, timestamp := c.HeadBlockNumber(), c.Head().Header.Time
+	if pending := c.PendingBlock(); pending != nil {
+		if call.BlockNumberDelay == 0 && call.BlockTimestampDelay == 0 {
+			return nil
+		}
+		number, timestamp = pending.Header.Number.Uint64(), pending.Header.Time
+	}
+	seconds := max(call.BlockTimestampDelay, 1)
+	blocks := min(max(call.BlockNumberDelay, 1), seconds)
+	if blocks > math.MaxInt64 || blocks > math.MaxUint64-number || seconds > math.MaxUint64-timestamp {
+		return errors.New("block number or timestamp would overflow")
+	}
+	return nil
+}

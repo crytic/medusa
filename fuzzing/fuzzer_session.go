@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/crytic/medusa-geth/common"
 	"github.com/crytic/medusa/chain"
@@ -15,8 +16,25 @@ var ErrNoCampaignRunning = errors.New("no fuzzing campaign is running")
 
 // sequenceSession holds the read-only starting state shared by the campaign's workers.
 type sequenceSession struct {
+	// active counts previews using the campaign's starting state outside sessionLock.
+	active            sync.WaitGroup
 	base              *chain.TestChain
 	deployedContracts map[common.Address]*fuzzerTypes.Contract
+	// initialContracts is the coverage address set before adding genesis mappings, as in a worker.
+	initialContracts map[common.Address]struct{}
+}
+
+// acquireSession pins the campaign until the caller invokes active.Done. Chain events
+// can call back into the fuzzer, so sessionLock must be released before cloning or executing.
+func (f *Fuzzer) acquireSession() (*sequenceSession, error) {
+	f.sessionLock.Lock()
+	defer f.sessionLock.Unlock()
+	s, err := f.currentSessionLocked()
+	if err != nil {
+		return nil, err
+	}
+	s.active.Add(1)
+	return s, nil
 }
 
 // currentSessionLocked resolves the initial targets once per campaign. The caller must hold sessionLock.
@@ -54,6 +72,12 @@ func (f *Fuzzer) currentSessionLocked() (*sequenceSession, error) {
 	for address := range deployed {
 		if len(s.base.State().GetCode(address)) == 0 {
 			delete(deployed, address)
+		}
+	}
+	if f.config.Fuzzing.CoverageEnabled {
+		s.initialContracts = make(map[common.Address]struct{}, len(deployed))
+		for address := range deployed {
+			s.initialContracts[address] = struct{}{}
 		}
 	}
 	if err := f.applyGenesisContractMappings(deployed); err != nil {
