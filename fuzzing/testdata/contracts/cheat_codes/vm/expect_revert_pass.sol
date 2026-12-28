@@ -1,6 +1,8 @@
 pragma solidity ^0.8.0;
 
 interface Vm {
+    function expectPartialRevert(bytes4 revertData) external;
+    function expectPartialRevert(bytes4 revertData, address reverter) external;
     function expectRevert() external;
     function expectRevert(bytes4 revertData) external;
     function expectRevert(bytes calldata revertData) external;
@@ -159,6 +161,13 @@ contract TestContract {
     function testExactData() external {
         vm.expectRevert(_valueFailure(10));
         reverter.revertValue(10);
+    }
+
+    function testPartialData() external {
+        vm.expectPartialRevert(ValueFailure.selector);
+        reverter.revertValue(5);
+        vm.expectPartialRevert(ValueFailure.selector, address(reverter));
+        reverter.revertValue(6);
     }
 
     function testErrorString() external {

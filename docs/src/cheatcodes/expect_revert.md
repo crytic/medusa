@@ -1,4 +1,4 @@
-# `expectRevert`
+# `expectRevert` and `expectPartialRevert`
 
 Use `expectRevert` before an external call that should revert. A matching revert satisfies the expectation and the call
 appears successful to the calling Solidity code.
@@ -24,7 +24,7 @@ _internalFunctionThatReverts(); // Fails: there was no external EVM call.
 ## Revert-data matching
 
 - `expectRevert()` accepts any failed frame, including an exceptional halt such as `INVALID`.
-- A `bytes4` argument requires the complete revert data to equal those four bytes. This works for a custom error with
+- `expectRevert(bytes4)` requires the complete revert data to equal those four bytes. This works for a custom error with
   no arguments.
 - A `bytes` argument requires the complete revert data to match. For a custom error with arguments, pass its full ABI
   encoding.
@@ -39,6 +39,17 @@ error ValueFailure(uint256 value);
 
 vm.expectRevert(abi.encodeWithSelector(ValueFailure.selector, 7));
 target.failWithValue(7);
+```
+
+## Selector-only matching
+
+Use `expectPartialRevert(bytes4)` when a custom error includes arguments and only the selector matters.
+The first four bytes must match. Fewer than four bytes or a successful call fails the expectation.
+The address overload also checks the reverter.
+
+```solidity
+vm.expectPartialRevert(ValueFailure.selector);
+target.failWithValue(8);
 ```
 
 ## Reverter and count
@@ -90,7 +101,7 @@ revert was expected.
 
 ## Function signatures
 
-Medusa implements these 12 overloads.
+Medusa implements these 14 overloads.
 
 ```solidity
 function expectRevert() external;
@@ -106,4 +117,6 @@ function expectRevert(bytes calldata revertData, uint64 count) external;
 function expectRevert(address reverter, uint64 count) external;
 function expectRevert(bytes4 revertData, address reverter, uint64 count) external;
 function expectRevert(bytes calldata revertData, address reverter, uint64 count) external;
+function expectPartialRevert(bytes4 revertData) external;
+function expectPartialRevert(bytes4 revertData, address reverter) external;
 ```

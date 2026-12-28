@@ -28,6 +28,7 @@ type expectRevertExpectation struct {
 	hasData bool
 	// A bytes4 selector must match the entire raw output, even for ASCII selectors.
 	fixedBytes bool
+	partial    bool
 	reverter   *common.Address
 	remaining  uint64
 	allowCount bool
@@ -38,6 +39,7 @@ func (e *expectRevertExpectation) clone() *expectRevertExpectation {
 		data:       bytes.Clone(e.data),
 		hasData:    e.hasData,
 		fixedBytes: e.fixedBytes,
+		partial:    e.partial,
 		remaining:  e.remaining,
 		allowCount: e.allowCount,
 	}
@@ -60,6 +62,11 @@ func (e *expectRevertExpectation) matches(result vm.CallFrameResult, revertedBy 
 	}
 	if !e.hasData {
 		return true
+	}
+	if e.partial {
+		return len(e.data) >= 4 &&
+			len(result.Output) >= 4 &&
+			bytes.Equal(e.data[:4], result.Output[:4])
 	}
 	if bytes.Equal(e.data, result.Output) {
 		return true
@@ -353,6 +360,22 @@ func addExpectRevertCheatCodes(
 				withReverter(exactData(inputs[0].([]byte)), inputs[1]),
 				inputs[2],
 			)
+		}),
+	)
+	contract.addMethod(
+		"expectPartialRevert", abi.Arguments{{Type: typeBytes4}}, abi.Arguments{},
+		handler(func(inputs []any) *expectRevertExpectation {
+			expectation := exactData(expectRevertBytes4(inputs[0]))
+			expectation.partial = true
+			return expectation
+		}),
+	)
+	contract.addMethod(
+		"expectPartialRevert", abi.Arguments{{Type: typeBytes4}, {Type: typeAddress}}, abi.Arguments{},
+		handler(func(inputs []any) *expectRevertExpectation {
+			expectation := exactData(expectRevertBytes4(inputs[0]))
+			expectation.partial = true
+			return withReverter(expectation, inputs[1])
 		}),
 	)
 }
