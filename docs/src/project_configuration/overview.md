@@ -1,15 +1,13 @@
 # Configuration Overview
 
-`medusa`'s project configuration provides extensive and granular control over the execution of the fuzzer. The project
-configuration is a `.json` file that is broken down into five core components.
+A Medusa project configuration is a JSON file with four top-level sections.
 
-- [Fuzzing Configuration](./fuzzing_config.md): The fuzzing configuration dictates the parameters with which the fuzzer will execute.
-- [Testing Configuration](./testing_config.md): The testing configuration dictates how and what `medusa` should fuzz test.
-- [Chain Configuration](./chain_config.md): The chain configuration dictates how `medusa`'s underlying blockchain should be configured.
-- [Compilation Configuration](./compilation_config.md): The compilation configuration dictates how to compile the fuzzing target.
-- [Slither Configuration](./slither_config.md): The Slither configuration dictates whether Slither should be used in
-  `medusa` and whether the results from Slither should be cached.
-- [Logging Configuration](./logging_config.md): The logging configuration dictates when and where to log events.
+- [`fuzzing`](./fuzzing_config.md) controls campaign execution. It also contains two groups of settings.
+  - [`fuzzing.testing`](./testing_config.md) controls test selection and failure handling.
+  - [`fuzzing.chainConfig`](./chain_config.md) configures the test blockchain.
+- [`compilation`](./compilation_config.md) selects the platform and compilation target.
+- [`slither`](./slither_config.md) controls Slither analysis and caching.
+- [`logging`](./logging_config.md) controls log output.
 
 To generate a project configuration file, run [`medusa init`](../cli/init.md).
 
