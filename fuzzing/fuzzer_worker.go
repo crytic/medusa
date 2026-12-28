@@ -714,7 +714,7 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 	// execute any outstanding shrink requests and then exit.
 	sequencesTested := 0
 	fuzzingComplete := false
-	for sequencesTested <= fw.fuzzer.config.Fuzzing.WorkerResetLimit {
+	for {
 		// Immediately exit if the emergency context is triggered
 		if utils.CheckContextDone(fw.fuzzer.emergencyCtx) {
 			return true, nil
@@ -754,6 +754,18 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 			return true, nil
 		}
 
+		// A shrink callback can request a graceful stop. Give the completion
+		// handler its turn even if this worker is already due for a reset.
+		if utils.CheckContextDone(fw.fuzzer.ctx) {
+			continue
+		}
+
+		// Drain pending shrink requests and publish TestingComplete before
+		// recycling a worker at its reset boundary.
+		if sequencesTested > fw.fuzzer.config.Fuzzing.WorkerResetLimit {
+			return false, nil
+		}
+
 		// Emit an event indicating the worker is about to test a new call sequence.
 		err := fw.Events.CallSequenceTesting.Publish(FuzzerWorkerCallSequenceTestingEvent{
 			Worker: fw,
@@ -784,6 +796,4 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 		sequencesTested++
 	}
 
-	// We have not cancelled fuzzing operations, but this worker exited, signalling for it to be regenerated.
-	return false, nil
 }
