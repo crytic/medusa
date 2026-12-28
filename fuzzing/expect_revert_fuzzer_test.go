@@ -85,6 +85,7 @@ func TestExpectRevertCheatCodePassingCases(t *testing.T) {
 		"testCountZeroAndTwo()",
 		"testSkipsConsoleAndOtherCheatCalls()",
 		"testNestedBubbledReverter()",
+		"testCaughtReverterTie()",
 		"testCallAndCreatePresentation()",
 		"testSequentialExpectations()",
 	}

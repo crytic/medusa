@@ -43,8 +43,10 @@ target.failWithValue(7);
 
 ## Reverter and count
 
-Overloads with `address reverter` also require that address to be the deepest frame in the selected call tree that
-reverted. This lets a test distinguish a target's own revert from a revert in one of its dependencies.
+Overloads with `address reverter` check the execution address of the deepest failing frame in the selected call tree.
+If several frames fail at that depth, the last one wins. A caught inner failure can therefore supply the address even
+when the outer call reverts with a different error. If the expectation specifies revert data, Medusa compares it with
+the selected call’s final output.
 
 ```solidity
 vm.expectRevert(TokenError.selector, address(token));

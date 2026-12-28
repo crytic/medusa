@@ -57,6 +57,12 @@ contract Bubbler {
         reverter = target;
     }
 
+    function catchThenRevert(Reverter first) external view {
+        try first.revertString() { revert("first call succeeded"); } catch {}
+        try reverter.revertNoArgs() { revert("second call succeeded"); } catch {}
+        revert ValueFailure(100);
+    }
+
     function bubbleValueFailure() external view {
         reverter.revertValue(99);
     }
@@ -187,6 +193,13 @@ contract TestContract {
             address(reverter)
         );
         bubbler.bubbleValueFailure();
+    }
+
+    function testCaughtReverterTie() external {
+        Reverter first = new Reverter();
+        // The address comes from the second caught failure, but the data comes from the outer call.
+        vm.expectRevert(_valueFailure(100), address(reverter));
+        bubbler.catchThenRevert(first);
     }
 
     function testCallAndCreatePresentation() external {
