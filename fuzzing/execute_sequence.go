@@ -25,7 +25,9 @@ type SequenceResult struct {
 	// the preview do not update the corpus. All entries are false if coverage is disabled.
 	NewCoverage []bool `json:"newCoverage"`
 
-	// FailedTests lists each registered assertion test at the first call which fails it.
+	// FailedTests lists each registered assertion or property test at the first call which fails it.
+	// A property is checked on every live deployment of the target. When multiple instances fail,
+	// the trace is from the first failure in ascending address order.
 	FailedTests []SequenceTestFailure `json:"failedTests"`
 
 	// AddedToCorpus reports whether AddSequence submitted a new entry. Previews and duplicates return false.
@@ -33,12 +35,15 @@ type SequenceResult struct {
 }
 
 // SequenceTestFailure identifies a test from the campaign report. AfterCall is
-// one-based. The corresponding call trace describes the assertion failure.
+// one-based. Assertion failures appear in the original call trace.
 type SequenceTestFailure struct {
 	ID        string          `json:"id"`
 	Type      report.TestType `json:"type"`
 	Name      string          `json:"name"`
 	AfterCall int             `json:"afterCall"`
+
+	// Trace records the separate property check which failed.
+	Trace *executiontracer.TraceCall `json:"trace,omitempty"`
 }
 
 // ExecuteSequence runs calls on a private clone of the current starting state. It leaves
@@ -113,7 +118,9 @@ func (s *sequenceSession) execute(f *Fuzzer, inputs []CallInput) (*SequenceResul
 	defer tracer.Close()
 	result := &SequenceResult{NewCoverage: make([]bool, len(inputs)), FailedTests: []SequenceTestFailure{}}
 	assertions := make(map[contracts.ContractMethodID]*AssertionTestCase)
-	for _, test := range f.TestCases() {
+	tests := f.TestCases()
+	properties := s.previewProperties(tests)
+	for _, test := range tests {
 		if assertion, ok := test.(*AssertionTestCase); ok {
 			id := contracts.GetContractMethodID(assertion.targetContract, &assertion.targetMethod)
 			assertions[id] = assertion
@@ -149,7 +156,7 @@ func (s *sequenceSession) execute(f *Fuzzer, inputs []CallInput) (*SequenceResul
 			})
 			delete(assertions, id)
 		}
-		return false, nil
+		return false, properties.check(f, clone, message, i+1, result)
 	}
 	executed, err := calls.ExecuteCallSequenceIteratively(clone, fetch, after, tracer.NativeTracer())
 	if err != nil {
