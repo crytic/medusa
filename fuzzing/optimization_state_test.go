@@ -42,7 +42,11 @@ func TestOptimizationResultState(t *testing.T) {
 func TestOptimizationResultSequence(t *testing.T) {
 	tc := &OptimizationTestCase{value: new(big.Int)}
 	sequence := calls.CallSequence{{BlockNumberDelay: 2}}
-	tc.recordHigherValue(big.NewInt(1), sequence, nil)
+	tc.recordHigherValue(big.NewInt(1), sequence, &ShrinkCallSequenceRequest{CallSequenceToShrink: sequence})
+	request := tc.takeShrinkRequest()
+	require.NotNil(t, request)
+	request.CallSequenceToShrink[0].BlockNumberDelay = 5
+	require.EqualValues(t, 2, sequence[0].BlockNumberDelay)
 	first := tc.CallSequence()
 	sequence[0].BlockNumberDelay = 1
 	tc.recordShrunkSequence(sequence, nil)
