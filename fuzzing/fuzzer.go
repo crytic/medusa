@@ -1073,6 +1073,7 @@ func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
 	}
 	defer f.campaignRun.Unlock()
 	f.beginCampaign()
+	var sourceAnalysis *coverage.SourceAnalysis
 	defer func() {
 		// A panicking hook never returns an error to Start. Record an abnormal exit
 		// without publishing a successful result or swallowing the original panic.
@@ -1081,6 +1082,7 @@ func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
 			panic(recovered)
 		}
 		f.endCampaign(err)
+		f.writeResultsFile(sourceAnalysis)
 	}()
 
 	// While we're fuzzing, we'll want to have an initialized random provider.
@@ -1241,23 +1243,24 @@ func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
 			coverageReportDir = filepath.Join(f.config.Fuzzing.CorpusDirectory, "coverage")
 		}
 
-		sourceAnalysis, err := coverage.AnalyzeSourceCoverage(f.compilations, f.corpus.CoverageMaps(), f.config.Fuzzing.CoverageExclusions, f.logger)
+		var coverageErr error
+		sourceAnalysis, coverageErr = coverage.AnalyzeSourceCoverage(f.compilations, f.corpus.CoverageMaps(), f.config.Fuzzing.CoverageExclusions, f.logger)
 
-		if err != nil {
-			f.logger.Error("Failed to analyze source coverage", err)
+		if coverageErr != nil {
+			f.logger.Error("Failed to analyze source coverage", coverageErr)
 		} else {
 			var path string
 			for _, reportType := range f.config.Fuzzing.CoverageFormats {
 				switch reportType {
 				case "html":
-					path, err = coverage.WriteHTMLReport(sourceAnalysis, coverageReportDir)
+					path, coverageErr = coverage.WriteHTMLReport(sourceAnalysis, coverageReportDir)
 				case "lcov":
-					path, err = coverage.WriteLCOVReport(sourceAnalysis, coverageReportDir)
+					path, coverageErr = coverage.WriteLCOVReport(sourceAnalysis, coverageReportDir)
 				default:
-					err = fmt.Errorf("unsupported coverage report type: %s", reportType)
+					coverageErr = fmt.Errorf("unsupported coverage report type: %s", reportType)
 				}
-				if err != nil {
-					f.logger.Error(fmt.Sprintf("Failed to generate %s coverage report", reportType), err)
+				if coverageErr != nil {
+					f.logger.Error(fmt.Sprintf("Failed to generate %s coverage report", reportType), coverageErr)
 				} else {
 					f.logger.Info(fmt.Sprintf("%s report(s) saved to: %s", reportType, path), colors.Bold, colors.Reset)
 				}

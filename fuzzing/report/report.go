@@ -6,6 +6,8 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/crytic/medusa/fuzzing/calls"
@@ -183,4 +185,36 @@ func NewCalls(sequence calls.CallSequence) ([]Call, error) {
 		}
 	}
 	return result, nil
+}
+
+// WriteFile writes the report as JSON to the provided path, creating its directory if needed. Replace the target
+// with a completed temporary file in the same directory.
+func (c *Campaign) WriteFile(path string) error {
+	data, err := json.MarshalIndent(c, "", "\t")
+	if err != nil {
+		return err
+	}
+
+	// Write to a temporary file in the same directory, then rename it over the target.
+	directory := filepath.Dir(path)
+	if err = os.MkdirAll(directory, 0o755); err != nil {
+		return err
+	}
+	// Use CreateTemp's private permissions. A report can contain transaction input and trace data.
+	temporaryFile, err := os.CreateTemp(directory, ".medusa-results-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporaryFile.Name()
+	_, err = temporaryFile.Write(data)
+	if closeErr := temporaryFile.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(temporaryPath, path)
+	}
+	if err != nil {
+		_ = os.Remove(temporaryPath)
+	}
+	return err
 }

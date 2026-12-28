@@ -202,3 +202,34 @@ func reportTestStatus(status TestCaseStatus) report.TestStatus {
 		return report.TestStatusNotStarted
 	}
 }
+
+// writeResultsFile writes the report of the campaign to the configured results file, if one is configured. The
+// provided source analysis is used for the coverage section if it is not nil; otherwise coverage is analyzed here.
+// Failures are logged rather than returned, as they should not change the outcome of the campaign.
+func (f *Fuzzer) writeResultsFile(sourceAnalysis *coverage.SourceAnalysis) {
+	path := f.config.Fuzzing.ResultsFile
+	if path == "" {
+		return
+	}
+
+	campaignReport, err := f.buildReport(false)
+	if err != nil {
+		f.logger.Error("Failed to prepare the results file", err)
+		return
+	}
+	if sourceAnalysis == nil && f.config.Fuzzing.CoverageEnabled {
+		sourceAnalysis, err = f.analyzeSourceCoverage()
+		if err != nil {
+			f.logger.Error("Failed to analyze source coverage for the results file", err)
+		}
+	}
+	if f.config.Fuzzing.CoverageEnabled && sourceAnalysis != nil {
+		campaignReport.Coverage = sourceAnalysis.Summary()
+	}
+
+	if err := campaignReport.WriteFile(path); err != nil {
+		f.logger.Error("Failed to write the results file", err)
+		return
+	}
+	f.logger.Info("Results saved to: ", path)
+}
