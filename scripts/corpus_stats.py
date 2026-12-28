@@ -35,7 +35,7 @@ def main(subdirectory):
         analyze_transactions(seq, method_counter)
         total_length += len(seq)
 
-    average_length = total_length // len(transaction_seqs)
+    average_length = total_length // len(transaction_seqs) if transaction_seqs else 0
 
     print(f"Number of Sequences in {subdirectory}: {len(transaction_seqs)}")
     print("\n")
