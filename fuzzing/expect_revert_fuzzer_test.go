@@ -188,3 +188,26 @@ func TestExpectRevertFailureRollsBackDeploymentMetadata(t *testing.T) {
 		},
 	})
 }
+
+func TestExpectRevertPreservesRejectedInput(t *testing.T) {
+	for _, method := range []string{"testDirectRejection()", "testNestedRejection()"} {
+		t.Run(method, func(t *testing.T) {
+			runFuzzerTest(t, &fuzzerSolcFileTest{
+				filePath: expectRevertPassFixture,
+				configUpdates: func(c *config.ProjectConfig) {
+					expectRevertTestConfig(method)(c)
+					c.Fuzzing.TestLimit = 1
+					c.Fuzzing.MaxAssumeRejects = 1
+				},
+				method: func(f *fuzzerTestContext) {
+					err := f.fuzzer.Start()
+					assert.ErrorContains(f.t, err, "vm.assume rejected too many inputs")
+					assert.EqualValues(f.t, 2, f.fuzzer.metrics.AssumeRejects().Uint64())
+					assert.Zero(f.t, f.fuzzer.metrics.CallsTested().Uint64())
+					assertFailedTestsExpected(f, false)
+					assertCorpusCallSequencesCollected(f, false)
+				},
+			})
+		})
+	}
+}

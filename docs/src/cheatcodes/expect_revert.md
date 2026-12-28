@@ -74,6 +74,12 @@ vm.expectRevert(uint64(0));
 token.succeed();
 ```
 
+## Rejected inputs
+
+When `vm.assume(false)` rejects an input, the raw rejection passes through a pending expectation to the fuzzer.
+It neither satisfies nor fails the expectation. A previous expectation failure still takes precedence.
+A regular Solidity `revert("FOUNDRY::ASSUME")` encodes a string and follows the ordinary revert rules.
+
 ## Failure behavior
 
 Only one expectation may be pending at a time across the active call tree. Medusa produces `Panic(0x01)` in these cases.
