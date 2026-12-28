@@ -16,6 +16,7 @@ import (
 	"github.com/crytic/medusa/logging"
 	"github.com/crytic/medusa/utils"
 	"github.com/rs/zerolog"
+	"github.com/shopspring/decimal"
 )
 
 type ProjectConfig struct {
@@ -147,14 +148,26 @@ func (cb *ContractBalance) UnmarshalJSON(data []byte) error {
 
 	// Scientific notation handling
 	if strings.ContainsAny(s, "eE") {
-		f, err := strconv.ParseFloat(s, 64)
+		// Keep the existing syntax (including digit separators) and range check.
+		// Never use the rounded float value to determine the amount in wei.
+		if _, err := strconv.ParseFloat(s, 64); err != nil {
+			return fmt.Errorf("error parsing scientific notation while unmarshaling contract balance: %w", err)
+		}
+		d, err := decimal.NewFromString(strings.ReplaceAll(s, "_", ""))
 		if err != nil {
 			return fmt.Errorf("error parsing scientific notation while unmarshaling contract balance: %w", err)
 		}
-		plainStr := strconv.FormatFloat(f, 'f', 0, 64)
-		if _, ok := cb.SetString(plainStr, 10); !ok {
+		// Zero needs no exponent expansion, even with a very large exponent.
+		if d.IsZero() {
+			cb.SetInt64(0)
+			return nil
+		}
+		// Bound negative expansion before checking for a fractional wei. A nonzero
+		// coefficient cannot cancel more decimal places than the input has digits.
+		if int64(d.Exponent()) < -int64(len(s)) || !d.IsInteger() {
 			return fmt.Errorf("invalid format for contract balance (scientific notation) while unmarshaling contract balance: %s", s)
 		}
+		cb.Set(d.BigInt())
 		return nil
 	}
 
