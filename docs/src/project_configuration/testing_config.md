@@ -161,6 +161,21 @@ contract MyContract {
 - **Description**: Calling an uninitialized variable should be treated as a failing case
 - **Default**: `false`
 
+### `failOnCustomErrors`
+
+- **Type**: [String]
+- **Description**: A list of Solidity [custom errors](https://docs.soliditylang.org/en/latest/contracts.html#errors-and-the-revert-statement)
+  that should be treated as a failing case. If a tested method reverts with one of these errors, an assertion failure is
+  reported, just as it would be for an `assert(false)`. The call sequence is shrunk to one that reverts with the same
+  error and saved as a reproducer. Each entry is an error signature as it appears in the compiled contract ABIs (e.g.
+  `InsufficientBalance(uint256,uint256)`): canonical ABI types (`uint256`, not `uint`), no parameter names and no
+  whitespace. Struct parameters are written as tuples (e.g. `(address,uint256)`), enums as `uint8`, user-defined value
+  types as their underlying type, and contracts or interfaces as `address`. Each entry must match an error in the ABI of
+  a compiled contract or interface, otherwise the fuzzer fails to start.
+  > **Note**: Only the revert data returned by the tested method is checked. A custom error raised in a nested call is
+  > only detected if it is bubbled up (re-thrown) by the tested method.
+- **Default**: `[]`
+
 ## Property Testing Configuration
 
 ### `enabled`

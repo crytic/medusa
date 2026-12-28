@@ -272,6 +272,11 @@ type AssertionTestingConfig struct {
 
 	// PanicCodeConfig describes the various panic codes that can be enabled and be treated as a "failing case"
 	PanicCodeConfig PanicCodeConfig `json:"panicCodeConfig"`
+
+	// FailOnCustomErrors describes a list of Solidity custom errors which should be treated as a "failing case" if a
+	// tested method reverts with one of them. Each entry is an error signature as it appears in the compiled contract
+	// ABIs, with canonical ABI types and no parameter names (e.g. `InsufficientBalance(uint256,uint256)`).
+	FailOnCustomErrors []string `json:"failOnCustomErrors"`
 }
 
 // PanicCodeConfig describes the various panic codes that can be enabled and be treated as a failing assertion test
