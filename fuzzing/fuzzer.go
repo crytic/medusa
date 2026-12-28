@@ -757,6 +757,13 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 		}
 	}
 
+	// Register every compiled contract so cheatcodes such as vm.getCode can resolve contracts that are not deployed.
+	for _, contract := range fuzzer.contractDefinitions {
+		if _, exists := testChain.CompiledContracts[contract.Name()]; !exists {
+			testChain.CompiledContracts[contract.Name()] = contract.CompiledContract()
+		}
+	}
+
 	deployedContractAddr := make(map[string]common.Address)
 	// Loop for all contracts to deploy
 	for i, contractName := range contractsToDeploy {
@@ -804,6 +811,20 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 				// Record our deployed contract so the next config-specified constructor args can reference this
 				// contract by name.
 				deployedContractAddr[contractName] = result.(common.Address)
+
+				// Resolve creation code for undeployed contracts as their libraries
+				// become available. Keep the compiler artifacts intact for coverage.
+				if contract.CompiledContract().Kind == compilationTypes.ContractKindLibrary {
+					for name, artifact := range testChain.CompiledContracts {
+						if len(artifact.LibraryPlaceholders) == 0 {
+							continue
+						}
+						linked := *artifact
+						if linked.TryLinkBytecodes(name, deployedContractAddr) == nil {
+							testChain.RegisterLinkedContract(name, &linked)
+						}
+					}
+				}
 
 				// Flag that we found a matching compiled contract definition and deployed it, then exit out of this
 				// inner loop to process the next contract to deploy in the outer loop.
