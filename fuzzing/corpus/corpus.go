@@ -46,6 +46,14 @@ type Corpus struct {
 	// are executed to check for test failures.
 	unexecutedCallSequences []calls.CallSequence
 
+	// unexecutedCallSequenceCount mirrors len(unexecutedCallSequences), so workers can check whether any are left
+	// without taking callSequencesLock.
+	unexecutedCallSequenceCount atomic.Int64
+
+	// remainingTestResults counts the saved failures at the front of the replay queue.
+	// Access it under callSequencesLock alongside the queue.
+	remainingTestResults int
+
 	// mutationTargetSequenceChooser is a provider that allows for weighted random selection of callSequences. If a
 	// call sequence was not found to be compatible with this run, it is not added to the chooser.
 	mutationTargetSequenceChooser *randomutils.WeightedRandomChooser[calls.CallSequence]
@@ -188,6 +196,7 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 	// Initialize our call sequence structures.
 	c.mutationTargetSequenceChooser = randomutils.NewWeightedRandomChooser[calls.CallSequence]()
 	c.unexecutedCallSequences = make([]calls.CallSequence, 0)
+	c.unexecutedCallSequenceCount.Store(0)
 
 	// Create a coverage tracer to track coverage across all blocks.
 	c.coverageMaps = coverage.NewCoverageMaps()
@@ -252,6 +261,7 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 	// Add all test results and call sequences to the unexecuted call sequences list
 	totalSequences := len(c.callSequenceFiles.files) + len(c.testResultSequenceFiles.files)
 	c.unexecutedCallSequences = make([]calls.CallSequence, 0, totalSequences)
+	c.remainingTestResults = len(c.testResultSequenceFiles.files)
 	for _, sequenceFileData := range c.testResultSequenceFiles.files {
 		sequence, err := corpusOwnedCopy(sequenceFileData.data)
 		if err != nil {
@@ -266,6 +276,8 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 		}
 		c.unexecutedCallSequences = append(c.unexecutedCallSequences, sequence)
 	}
+
+	c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
 
 	// This value will increment as call sequences in the corpus are executed and marked as valid.
 	c.validCallSequences.Store(0)
@@ -286,7 +298,7 @@ func (c *Corpus) CallSequenceEntryCount() (int, int) {
 
 // InitializingCorpus returns true if the corpus is still initializing, false otherwise.
 func (c *Corpus) InitializingCorpus() bool {
-	return len(c.unexecutedCallSequences) > 0
+	return c.unexecutedCallSequenceCount.Load() > 0
 }
 
 // ActiveMutableSequenceCount returns the count of call sequences recorded in the corpus which have been validated
@@ -480,16 +492,19 @@ func (c *Corpus) ValidCallSequences() uint64 {
 	return c.validCallSequences.Load()
 }
 
-// UnexecutedCallSequence returns a call sequence loaded from disk which has not yet been returned by this method.
-// It is intended to be used by the fuzzer to run all un-executed call sequences (without mutations) to check for test
-// failures. If a call sequence is returned, it will not be returned by this method again.
-// Returns a call sequence loaded from disk which has not yet been executed, to check for test failures. If all
-// sequences in the corpus have been executed, this will return nil.
+// UnexecutedCallSequence returns the next saved sequence or nil when replay finishes.
 func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
+	sequence, _ := c.NextReplay()
+	return sequence
+}
+
+// NextReplay removes one item from the replay queue and reports whether it came
+// from test_results. A coverage seed may expose a failure for the first time.
+func (c *Corpus) NextReplay() (*calls.CallSequence, bool) {
 	// Prior to thread locking, if we have no un-executed call sequences, quit.
 	// This is a speed optimization, as thread locking on a central component affects performance.
-	if len(c.unexecutedCallSequences) == 0 {
-		return nil
+	if c.unexecutedCallSequenceCount.Load() == 0 {
+		return nil, false
 	}
 
 	// Acquire a thread lock for the duration of this method.
@@ -499,16 +514,21 @@ func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
 	// Check that we have an item now that the thread is locked. This must be performed again as an item could've
 	// been removed between time of check (the prior exit condition) and time of use (thread locked operations).
 	if len(c.unexecutedCallSequences) == 0 {
-		return nil
+		return nil, false
 	}
 
 	// Otherwise obtain the first item and remove it from the slice.
+	savedResult := c.remainingTestResults > 0
+	if savedResult {
+		c.remainingTestResults--
+	}
 	firstSequence := c.unexecutedCallSequences[0]
 	c.unexecutedCallSequences[0] = nil // Release the popped copy before the worker attaches execution results.
 	c.unexecutedCallSequences = c.unexecutedCallSequences[1:]
+	c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
 
 	// Return the first sequence
-	return &firstSequence
+	return &firstSequence, savedResult
 }
 
 // Flush writes corpus changes to disk. Returns an error if one occurs.
