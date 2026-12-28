@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/crytic/medusa/fuzzing"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -61,6 +63,48 @@ func TestMCPCloseBeforeStart(t *testing.T) {
 	s.Close()
 	_, err = listener.Accept()
 	require.ErrorIs(t, err, net.ErrClosed)
+}
+
+func TestMCPCloseDuringStartup(t *testing.T) {
+	f := progressFuzzer(t)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	s := &Server{listener: listener, mcp: mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)}
+	t.Cleanup(s.Close)
+	require.NoError(t, s.Start(fuzzing.FuzzerStartingEvent{Fuzzer: f}))
+
+	// Startup can fail after the listener opens but before FuzzerStopping.
+	c := s.campaign.Load()
+	release, err := c.begin()
+	require.NoError(t, err)
+	release = sync.OnceFunc(release)
+	defer release()
+	closed := make(chan struct{})
+	go func() {
+		s.Close()
+		close(closed)
+	}()
+	require.Eventually(t, func() bool {
+		end, err := c.begin()
+		if err != nil {
+			return true
+		}
+		end()
+		return false
+	}, time.Second, time.Millisecond)
+	select {
+	case <-closed:
+		t.Fatal("server closed with an active campaign operation")
+	default:
+	}
+	release()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not close after the operation finished")
+	}
+	_, err = c.begin()
+	require.ErrorContains(t, err, "stopping")
 }
 
 func TestMCPStopAcknowledgement(t *testing.T) {

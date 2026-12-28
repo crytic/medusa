@@ -8,6 +8,7 @@ import (
 	"github.com/crytic/medusa-geth/accounts/abi"
 	"github.com/crytic/medusa/compilation/types"
 	"github.com/crytic/medusa/fuzzing"
+	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/crytic/medusa/fuzzing/contracts"
 	"github.com/crytic/medusa/logging"
@@ -19,16 +20,8 @@ import (
 func progressClient(t *testing.T, f *fuzzing.Fuzzer) *mcp.ClientSession {
 	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "medusa", Version: "test"}, nil)
-	registerProgress(server, f)
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil)
-	st, ct := mcp.NewInMemoryTransports()
-	ss, err := server.Connect(t.Context(), st, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, ss.Close()) })
-	cs, err := client.Connect(t.Context(), ct, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, cs.Close()) })
-	return cs
+	registerProgress(server, f, &priorities{}, &sampler{})
+	return testCampaignClient(t, server)
 }
 
 func callProgress[T any](t *testing.T, client *mcp.ClientSession, name string) T {
@@ -109,7 +102,7 @@ func TestProgressDuringCampaign(t *testing.T) {
 	tc.name = "changed after startup"
 
 	before := callProgress[statusResult](t, client, "status")
-	require.Equal(t, statusResult{ElapsedSeconds: before.ElapsedSeconds, Workers: 2, TestLimit: 1000, RegisteredTests: 1}, before)
+	require.Equal(t, statusResult{ElapsedSeconds: before.ElapsedSeconds, Workers: 2, TestLimit: 1000, RegisteredTests: 1, Samples: []sampleSummary{}}, before)
 	pending := callProgress[testsResult](t, client, "tests")
 	require.Equal(t, []testSummary{{ID: "property-A", Name: "Property A"}}, pending.Tests)
 
@@ -140,6 +133,44 @@ func TestProgressDuringCampaign(t *testing.T) {
 	require.Equal(t, uint64(4), after.Sequences)
 	require.Equal(t, 1, after.FailedTests)
 	require.Equal(t, []testSummary{{ID: "property-A", Name: "Property A", Failed: true}}, callProgress[testsResult](t, client, "tests").Tests)
+}
+
+func TestProgressSteering(t *testing.T) {
+	c := testCampaign(t, samplingABI)
+	server := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
+	p := registerPriorities(server, c)
+	samples := registerSampling(server, c)
+	registerProgress(server, c.f, p, samples)
+	client := testCampaignClient(t, server)
+	for _, params := range []*mcp.CallToolParams{
+		{Name: "sample", Arguments: sampleArgs{Function: "choose"}},
+		{Name: "inject_fuzz_transactions", Arguments: priorityArgs{Transactions: []transaction{{Function: "choose", Args: []any{true}}}}},
+	} {
+		reply, err := client.CallTool(t.Context(), params)
+		require.NoError(t, err)
+		require.False(t, reply.IsError, "%v", reply.Content)
+	}
+	selected := c.f.Hooks.CallSequencePrefix(0)
+	require.Len(t, selected, 1)
+	data := make([]byte, 32)
+	data[31] = 11
+	seq := calls.CallSequence{sampleCall(selected[0].Target, data, nil)}
+	_, err := c.f.Hooks.CallSequenceTestFuncs[0](nil, seq)
+	require.NoError(t, err)
+
+	status := callProgress[statusResult](t, client, "status")
+	require.True(t, status.PriorityActive)
+	require.Equal(t, uint64(1), status.PrioritySelections)
+	require.Equal(t, uint64(1), status.Calls)
+	require.Equal(t, []sampleSummary{{
+		Contract: "Counter", Function: "choose(bool)", Calls: 1, Returns: 1,
+		ReturnRange: &sampleRange{Min: "11", Max: "11"}, RecentReverts: []string{},
+	}}, status.Samples)
+	callProgress[priorityResult](t, client, "clear_fuzz_priorities")
+	after := callProgress[statusResult](t, client, "status")
+	require.False(t, after.PriorityActive)
+	require.Equal(t, status.PrioritySelections, after.PrioritySelections)
+	require.Equal(t, status.Samples, after.Samples)
 }
 
 func TestProgressTargets(t *testing.T) {

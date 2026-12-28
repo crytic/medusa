@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/crytic/medusa/fuzzing"
@@ -20,6 +21,7 @@ type Server struct {
 	listener net.Listener
 	http     http.Server
 	mcp      *mcp.Server
+	campaign atomic.Pointer[campaign]
 }
 
 // Listen reserves the requested port without accepting requests until Start.
@@ -50,7 +52,13 @@ func Listen(port int, version string) (*Server, error) {
 
 // Start runs after the test providers have registered and before workers start.
 func (s *Server) Start(event fuzzing.FuzzerStartingEvent) error {
-	registerProgress(s.mcp, event.Fuzzer)
+	c := newCampaign(event)
+	s.campaign.Store(c)
+	p := registerPriorities(s.mcp, c)
+	samples := registerSampling(s.mcp, c)
+	registerProgress(s.mcp, event.Fuzzer, p, samples)
+	registerReplay(s.mcp, c)
+	registerReload(s.mcp, c)
 	registerCoverage(s.mcp, event.Fuzzer)
 	registerStop(s.mcp, event.Fuzzer.Stop)
 
@@ -58,6 +66,7 @@ func (s *Server) Start(event fuzzing.FuzzerStartingEvent) error {
 	go func() {
 		if err := s.http.Serve(s.listener); !errors.Is(err, http.ErrServerClosed) {
 			logging.GlobalLogger.Error("MCP server stopped unexpectedly", err)
+			c.stop()
 		}
 	}()
 	return nil
@@ -65,6 +74,11 @@ func (s *Server) Start(event fuzzing.FuzzerStartingEvent) error {
 
 // Close allows a pending stop acknowledgement to finish, even on a fast exit.
 func (s *Server) Close() {
+	// An early return from startup can bypass FuzzerStopping. Drain any
+	// operations using the campaign before handing control back to the CLI.
+	if c := s.campaign.Load(); c != nil {
+		c.stop()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := s.http.Shutdown(ctx); err != nil {
