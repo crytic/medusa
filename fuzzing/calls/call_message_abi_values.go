@@ -141,7 +141,15 @@ func (d *CallMessageDataAbiValues) Pack() ([]byte, error) {
 // MarshalJSON provides custom JSON marshalling for the struct.
 // Returns the JSON marshalled data, or an error if one occurs.
 func (d *CallMessageDataAbiValues) MarshalJSON() ([]byte, error) {
-	// We must have set an ABI method at runtime to serialize this.
+	// A queued submission may be flushed before a worker resolves the method. Preserve its
+	// serialized signature and arguments without keeping the original caller's ABI pointers.
+	if d.Method == nil && d.methodSignature != "" {
+		return json.Marshal(callMessageDataAbiValuesMarshal{
+			MethodSignature:    d.methodSignature,
+			EncodedInputValues: d.encodedInputValues,
+		})
+	}
+	// A new runtime call must have a method to serialize.
 	if d.Method == nil {
 		return nil, fmt.Errorf("ABI call data JSON marshaling failed, method definition was not set at runtime")
 	}

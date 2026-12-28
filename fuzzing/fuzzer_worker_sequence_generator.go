@@ -8,6 +8,7 @@ import (
 
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/contracts"
+	"github.com/crytic/medusa/fuzzing/corpus"
 	"github.com/crytic/medusa/fuzzing/valuegeneration"
 	"github.com/crytic/medusa/utils"
 	"github.com/crytic/medusa/utils/randomutils"
@@ -34,6 +35,8 @@ type CallSequenceGenerator struct {
 
 	// replayingTestResult distinguishes a saved failure from a coverage-only seed.
 	replayingTestResult bool
+	// replayingExternal excludes live submissions from startup health counts.
+	replayingExternal bool
 
 	// prefetchModifyCallFunc describes the method to use to mutate the next indexed call sequence element, prior
 	// to its fetching by PopSequenceElement.
@@ -206,8 +209,9 @@ func (g *CallSequenceGenerator) InitializeNextSequence() (bool, error) {
 
 	// Check if there are any previously un-executed corpus call sequences. If there are, the fuzzer should execute
 	// those first.
-	unexecutedSequence, savedResult := g.worker.fuzzer.corpus.NextReplay()
-	g.replayingTestResult = savedResult
+	unexecutedSequence, origin := g.worker.fuzzer.corpus.NextReplay()
+	g.replayingTestResult = origin == corpus.ReplayTestResult
+	g.replayingExternal = origin == corpus.ReplayExternal
 	if unexecutedSequence != nil {
 		g.baseSequence = *unexecutedSequence
 		g.replayingCorpusSequence = true
