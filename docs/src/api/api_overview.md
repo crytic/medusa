@@ -147,12 +147,14 @@ The `TestChain` maintains event emitters for the following events under `TestCha
 
 The `Fuzzer` maintains hooks for some of its functionality under `Fuzzer.Hooks.*`:
 
-- `NewValueGeneratorFunc`: This method is used to create a `ValueGenerator` for each `FuzzerWorker`. By default, this uses a `MutationalValueGenerator` constructed with the provided `ValueSet`. It can be replaced to provide a custom `ValueGenerator`.
-
-- `TestChainSetupFunc`: This method is used to set up a chain's initial state before fuzzing. By default, this method deploys all contracts compiled and marked for deployment in the `ProjectConfig` provided to the `Fuzzer`. It only deploys contracts if they have no constructor arguments. This can be replaced with your own method to do custom deployments.
-  - **Note**: We do not recommend replacing this for now, as the `Contract` definitions may not be known to the `Fuzzer`. Additionally, `SenderAddresses` and `DeployerAddress` are the only addresses funded at genesis. This will be updated at a later time.
-
-- `CallSequenceTestFuncs`: This is a list of functions which are called after each `FuzzerWorker` executed another call in its current `CallSequence`. It takes the `FuzzerWorker` and `CallSequence` as input, and is expected to return a list of `ShinkRequest`s if some interesting result was found and we wish for the `FuzzerWorker` to shrink the sequence. You can add a function here as part of custom post-call testing methodology to check if some property was violated, then request a shrunken sequence for it with arbitrary criteria to verify the shrunk sequence satisfies your requirements (e.g. violating the same property again).
+- `NewCallSequenceGeneratorConfigFunc` creates a `CallSequenceGeneratorConfig` for each worker. Replace this hook to
+  adjust how the worker generates sequences or to supply a custom `ValueGenerator`.
+- `NewShrinkingValueMutatorFunc` creates the value mutator used to shrink failing sequences.
+- `ChainSetupFunc` prepares the base chain before fuzzing. The default implementation deploys the selected contracts
+  using `Fuzzing.ConstructorArgs`. Contracts listed in `Fuzzing.PredeployedContracts` cannot take constructor arguments.
+- `CallSequenceTestFuncs` runs after each executed call. Each function receives the worker and the sequence so far.
+  It returns `[]ShrinkCallSequenceRequest` and an error. Each request specifies the sequence to shrink and a verifier
+  that checks whether a shorter sequence still reproduces the result.
 
 ### Extending testing methodology
 
