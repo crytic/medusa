@@ -44,7 +44,7 @@ type SequenceTestFailure struct {
 // ExecuteSequence runs calls on a private clone of the current starting state. It leaves
 // worker state, corpus coverage and test results unchanged. Setup transactions are replayed
 // on each clone. External effects of enabled cheatcodes are outside the chain snapshot.
-// Returns ErrNoCampaignRunning when no campaign is available.
+// Returns ErrNoCampaignRunning until the built-in tests are registered and after cancellation.
 func (f *Fuzzer) ExecuteSequence(inputs []CallInput) (*SequenceResult, error) {
 	session, err := f.acquireSession()
 	if err != nil {

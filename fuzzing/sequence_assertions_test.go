@@ -1,14 +1,34 @@
 package fuzzing
 
 import (
+	"bytes"
 	"errors"
+	"sync"
 	"testing"
+
+	"github.com/crytic/medusa/logging"
 
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/crytic/medusa/fuzzing/executiontracer"
 	"github.com/crytic/medusa/fuzzing/report"
 	"github.com/stretchr/testify/require"
 )
+
+// registrationObserver attempts a preview while the first test is still being registered.
+type registrationObserver struct {
+	once sync.Once
+	f    *Fuzzer
+	err  error
+}
+
+func (o *registrationObserver) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("Assertion Test: TestContract.")) {
+		o.once.Do(func() {
+			_, o.err = o.f.ExecuteSequence([]CallInput{{Contract: "TestContract", Method: "failing_assert_method", Arguments: []any{1}}})
+		})
+	}
+	return len(data), nil
+}
 
 func TestSequenceAssertions(t *testing.T) {
 	for _, failOnAssertion := range []bool{true, false} {
@@ -22,6 +42,9 @@ func TestSequenceAssertions(t *testing.T) {
 			},
 			method: func(fc *fuzzerTestContext) {
 				t, f := fc.t, fc.fuzzer
+				observer := &registrationObserver{f: f}
+				f.logger.AddWriter(observer, logging.STRUCTURED, false)
+				defer f.logger.RemoveWriter(observer, logging.STRUCTURED, false)
 				stop := errors.New("finished preview")
 				f.Events.FuzzerStarting.Subscribe(func(FuzzerStartingEvent) error {
 					assertion := CallInput{Contract: "TestContract", Method: "failing_assert_method", Arguments: []any{1}}
@@ -49,6 +72,7 @@ func TestSequenceAssertions(t *testing.T) {
 					return stop
 				})
 				require.ErrorIs(t, f.Start(), stop)
+				require.ErrorIs(t, observer.err, ErrNoCampaignRunning)
 			},
 		})
 	}
