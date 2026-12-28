@@ -54,6 +54,7 @@
   - [etch](./cheatcodes/etch.md)
   - [label](./cheatcodes/label.md)
   - [deal](./cheatcodes/deal.md)
+  - [expectRevert](./cheatcodes/expect_revert.md)
   - [snapshot](./cheatcodes/snapshot.md)
   - [getNonce](./cheatcodes/get_nonce.md)
   - [setNonce](./cheatcodes/set_nonce.md)

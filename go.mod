@@ -5,7 +5,7 @@ go 1.26.10
 require (
 	github.com/Masterminds/semver v1.5.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
-	github.com/crytic/medusa-geth v0.0.0-20261227001406-cb0e90e9cc8e
+	github.com/crytic/medusa-geth v0.0.0-20261228040248-d4ef1d333e4b
 	github.com/fxamacker/cbor v1.5.1
 	github.com/google/uuid v1.6.0
 	github.com/holiman/uint256 v1.3.2

@@ -132,9 +132,11 @@ func cheatCodeAssertionPanic() *cheatCodeRawReturnData {
 // The comparison is intentionally exact: Foundry identifies a rejected input by the raw
 // FOUNDRY::ASSUME revert data rather than by an ABI-encoded Error(string).
 func IsAssumeResult(result *core.ExecutionResult) bool {
-	return result != nil &&
-		result.Err == vm.ErrExecutionReverted &&
-		string(result.ReturnData) == assumeMagicReturnData
+	return result != nil && isAssumeRevert(result.Err, result.ReturnData)
+}
+
+func isAssumeRevert(err error, output []byte) bool {
+	return err == vm.ErrExecutionReverted && string(output) == assumeMagicReturnData
 }
 
 // Name represents the name of the cheat code contract.

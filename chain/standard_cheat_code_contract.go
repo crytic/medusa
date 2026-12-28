@@ -59,6 +59,10 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 	if err != nil {
 		return nil, err
 	}
+	typeBytes4, err := abi.NewType("bytes4", "", nil)
+	if err != nil {
+		return nil, err
+	}
 	typeBytes32, err := abi.NewType("bytes32", "", nil)
 	if err != nil {
 		return nil, err
@@ -574,6 +578,8 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 			return []any{reverted}, rawReturnData
 		},
 	)
+
+	addExpectRevertCheatCodes(contract, typeBytes4, typeBytes, typeAddress, typeUint64)
 
 	// FFI: Run arbitrary command on base OS
 	contract.addMethod(
