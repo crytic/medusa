@@ -255,9 +255,10 @@ jobs:
           path: ~/.solc-select/artifacts
           key: solc-0.8.28-${{ runner.os }}
 
-      - name: Install solc
+      - name: Install and verify solc
         run: |
           solc-select use 0.8.28 --always-install
+          solc --version | grep -E '^Version: 0[.]8[.]28([+[:space:]]|$)'
           # see DEFAULT_TEST_SOLC_VERSION in medusa
 
       - name: Test
