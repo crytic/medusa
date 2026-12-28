@@ -1,13 +1,17 @@
 package fuzzing
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"sync"
 
+	"github.com/crytic/medusa-geth/accounts/abi"
 	"github.com/crytic/medusa-geth/core/vm"
 	"github.com/crytic/medusa/compilation/abiutils"
+	compilationTypes "github.com/crytic/medusa/compilation/types"
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/crytic/medusa/fuzzing/contracts"
@@ -50,18 +54,19 @@ func attachAssertionTestCaseProvider(fuzzer *Fuzzer) *AssertionTestCaseProvider 
 }
 
 // checkAssertionFailures checks the results of the last call for assertion failures.
-// Returns the method ID, a boolean indicating if an assertion test failed, or an error if one occurs.
-func (t *AssertionTestCaseProvider) checkAssertionFailures(callSequence calls.CallSequence) (*contracts.ContractMethodID, bool, error) {
+// Returns the method ID, a boolean indicating if an assertion test failed, the 4-byte selector of the configured custom
+// error which caused the failure (or nil if the failure was not caused by a custom error), or an error if one occurs.
+func (t *AssertionTestCaseProvider) checkAssertionFailures(callSequence calls.CallSequence) (*contracts.ContractMethodID, bool, []byte, error) {
 	// If we have an empty call sequence, we cannot have an assertion failure
 	if len(callSequence) == 0 {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 
 	// Obtain the contract and method from the last call made in our sequence
 	lastCall := callSequence[len(callSequence)-1]
 	lastCallMethod, err := lastCall.Method()
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	methodId := contracts.GetContractMethodID(lastCall.Contract, lastCallMethod)
 
@@ -72,16 +77,14 @@ func (t *AssertionTestCaseProvider) checkAssertionFailures(callSequence calls.Ca
 	// have a panic code.
 	lastExecutionResult := lastCall.ChainReference.MessageResults().ExecutionResult
 	panicCode := abiutils.GetSolidityPanicCode(lastExecutionResult.Err, lastExecutionResult.ReturnData, true)
-	failure := false
 	if panicCode != nil {
-		failure = encounteredAssertionFailure(panicCode.Uint64(), t.fuzzer.config.Fuzzing.Testing.AssertionTesting.PanicCodeConfig)
-	} else {
-		// If we did not encounter a panic, check if the call reverted with a custom error that the user configured to
-		// be treated as an assertion failure.
-		failure = t.encounteredCustomErrorFailure(lastExecutionResult.Err, lastExecutionResult.ReturnData)
+		return &methodId, encounteredAssertionFailure(panicCode.Uint64(), t.fuzzer.config.Fuzzing.Testing.AssertionTesting.PanicCodeConfig), nil, nil
 	}
 
-	return &methodId, failure, nil
+	// If we did not encounter a panic, check if the call reverted with a custom error that the user configured to be
+	// treated as an assertion failure.
+	customError := t.encounteredCustomErrorFailure(lastExecutionResult.Err, lastExecutionResult.ReturnData)
+	return &methodId, customError != nil, customError, nil
 }
 
 // onFuzzerStarting is the event handler triggered when the Fuzzer is starting a fuzzing campaign. It creates test cases
@@ -90,8 +93,8 @@ func (t *AssertionTestCaseProvider) onFuzzerStarting(event FuzzerStartingEvent) 
 	// Reset our state
 	t.testCases = make(map[contracts.ContractMethodID]*AssertionTestCase)
 
-	// Compute the set of custom error selectors which should be treated as assertion failures.
-	customErrorSelectors, err := t.fuzzer.config.Fuzzing.Testing.AssertionTesting.CustomErrorSelectors()
+	// Resolve the custom errors which should be treated as assertion failures against the compiled contract ABIs.
+	customErrorSelectors, err := resolveCustomErrors(t.fuzzer.config.Fuzzing.Testing.AssertionTesting.FailOnCustomErrors, t.fuzzer.compilations)
 	if err != nil {
 		return err
 	}
@@ -183,7 +186,7 @@ func (t *AssertionTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorke
 	shrinkRequests := make([]ShrinkCallSequenceRequest, 0)
 
 	// Obtain the method ID for the last call and check if it encountered assertion failures.
-	methodId, testFailed, err := t.checkAssertionFailures(callSequence)
+	methodId, testFailed, customError, err := t.checkAssertionFailures(callSequence)
 	if err != nil {
 		return nil, err
 	}
@@ -212,13 +215,14 @@ func (t *AssertionTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorke
 			CallSequenceToShrink: callSequence,
 			VerifierFunction: func(worker *FuzzerWorker, shrunkenCallSequence calls.CallSequence) (bool, error) {
 				// Obtain the method ID for the last call and check if it encountered assertion failures.
-				shrunkSeqMethodId, shrunkSeqTestFailed, err := t.checkAssertionFailures(shrunkenCallSequence)
+				shrunkSeqMethodId, shrunkSeqTestFailed, shrunkSeqCustomError, err := t.checkAssertionFailures(shrunkenCallSequence)
 				if err != nil {
 					return false, err
 				}
 
-				// If we encountered assertion failures on the same method, this shrunk sequence is satisfactory.
-				return shrunkSeqTestFailed && *methodId == *shrunkSeqMethodId, nil
+				// If we encountered assertion failures on the same method, this shrunk sequence is satisfactory. If the
+				// original failure was caused by a custom error, the shrunk sequence must revert with the same one.
+				return shrunkSeqTestFailed && *methodId == *shrunkSeqMethodId && bytes.Equal(customError, shrunkSeqCustomError), nil
 			},
 			FinishedCallback: func(worker *FuzzerWorker, shrunkenCallSequence calls.CallSequence, verbosity config.VerbosityLevel) error {
 				// When we're finished shrinking, attach an execution trace to the last call. If verboseTracing is true, attach to all calls.
@@ -246,18 +250,53 @@ func (t *AssertionTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorke
 	return shrinkRequests, nil
 }
 
+// resolveCustomErrors resolves each of the provided custom error signatures against the errors defined in the ABIs of
+// every contract in the provided compilations (including interfaces, so errors raised by external contracts are found),
+// and returns the set of their 4-byte selectors. Returns an error if a signature does not match any compiled error.
+func resolveCustomErrors(signatures []string, compilations []compilationTypes.Compilation) (map[[4]byte]struct{}, error) {
+	selectors := make(map[[4]byte]struct{}, len(signatures))
+	if len(signatures) == 0 {
+		return selectors, nil
+	}
+
+	// Index the custom errors in every compiled contract ABI by their signature.
+	compiledErrors := make(map[string]abi.Error)
+	for _, compilation := range compilations {
+		for _, source := range compilation.SourcePathToArtifact {
+			for _, contract := range source.Contracts {
+				for _, compiledError := range contract.Abi.Errors {
+					compiledErrors[compiledError.Sig] = compiledError
+				}
+			}
+		}
+	}
+
+	// Resolve each configured signature to its selector.
+	for _, signature := range signatures {
+		compiledError, ok := compiledErrors[signature]
+		if !ok {
+			return nil, fmt.Errorf("custom error %q in failOnCustomErrors was not found in any compiled contract ABI (expected an error signature with ABI types and no parameter names, e.g. \"InsufficientBalance(uint256,uint256)\")", signature)
+		}
+		selectors[[4]byte(compiledError.ID[:4])] = struct{}{}
+	}
+	return selectors, nil
+}
+
 // encounteredCustomErrorFailure takes in the error and return data of a call and determines whether the call reverted
-// with a custom error whose selector was configured to be treated as a failing case.
-func (t *AssertionTestCaseProvider) encounteredCustomErrorFailure(returnError error, returnData []byte) bool {
+// with a custom error whose selector was configured to be treated as a failing case. Returns the 4-byte selector of the
+// custom error if so, or nil otherwise.
+func (t *AssertionTestCaseProvider) encounteredCustomErrorFailure(returnError error, returnData []byte) []byte {
 	// If no custom errors were configured, or the call did not revert with at least a 4-byte selector, there is no
 	// custom error to match.
 	if len(t.customErrorSelectors) == 0 || !errors.Is(returnError, vm.ErrExecutionReverted) || len(returnData) < 4 {
-		return false
+		return nil
 	}
 
 	// Check whether the leading 4 bytes of the return data match a configured custom error selector.
-	_, matched := t.customErrorSelectors[[4]byte(returnData[:4])]
-	return matched
+	if _, matched := t.customErrorSelectors[[4]byte(returnData[:4])]; !matched {
+		return nil
+	}
+	return slices.Clone(returnData[:4])
 }
 
 // encounteredAssertionFailure takes in a panic code and a config.AssertionModesConfig and will determine whether the

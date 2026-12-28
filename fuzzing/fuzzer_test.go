@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"math/rand"
 	"os"
@@ -225,38 +226,59 @@ func TestAssertionsNotRequire(t *testing.T) {
 	})
 }
 
-// TestAssertionsCustomErrors runs tests to ensure that reverting with a custom error is treated as an assertion
-// failure only if the custom error was configured to be treated as a failing case. The custom error may be configured
-// using either its signature (with or without type aliases) or its 4-byte selector.
+// TestAssertionsCustomErrors runs a test to ensure that reverting with a custom error is treated as an assertion failure
+// only if the custom error was configured to be treated as a failing case.
 func TestAssertionsCustomErrors(t *testing.T) {
-	// Insolvent(uint256) has the selector 0x70cb15f5.
-	customErrorConfigs := [][]string{
-		{"Insolvent(uint256)"},
-		{"Insolvent(uint)"},
-		{"0x70cb15f5"},
-	}
-	for _, customErrors := range customErrorConfigs {
-		runFuzzerTest(t, &fuzzerSolcFileTest{
-			filePath: "testdata/contracts/assertions/assert_custom_error.sol",
-			configUpdates: func(config *config.ProjectConfig) {
-				config.Fuzzing.TargetContracts = []string{"TestContract"}
-				config.Fuzzing.TestLimit = 500
-				config.Fuzzing.Testing.StopOnFailedTest = false
-				config.Fuzzing.Testing.AssertionTesting.FailOnCustomErrors = customErrors
-				config.Fuzzing.Testing.PropertyTesting.Enabled = false
-				config.Fuzzing.Testing.OptimizationTesting.Enabled = false
-				config.Slither.UseSlither = false
-			},
-			method: func(f *fuzzerTestContext) {
-				// Start the fuzzer
-				err := f.fuzzer.Start()
-				assert.NoError(t, err)
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/assertions/assert_custom_error.sol",
+		configUpdates: func(config *config.ProjectConfig) {
+			config.Fuzzing.TargetContracts = []string{"TestContract"}
+			config.Fuzzing.TestLimit = 500
+			config.Fuzzing.Testing.StopOnFailedTest = false
+			config.Fuzzing.Testing.AssertionTesting.FailOnCustomErrors = []string{"Insolvent(uint256)", "Locked()"}
+			config.Fuzzing.Testing.PropertyTesting.Enabled = false
+			config.Fuzzing.Testing.OptimizationTesting.Enabled = false
+			config.Slither.UseSlither = false
+		},
+		method: func(f *fuzzerTestContext) {
+			// Start the fuzzer
+			err := f.fuzzer.Start()
+			assert.NoError(t, err)
 
-				// Check that only the method reverting with the configured custom error failed.
-				failedTests := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
-				require.Len(t, failedTests, 1, "Expected only the configured custom error to be treated as a failure")
-				assert.EqualValues(t, "Assertion Test: TestContract.failCustomError(uint256)", failedTests[0].Name())
-			},
+			// Check that only the method reverting with the configured custom error failed.
+			failedTests := f.fuzzer.TestCasesWithStatus(TestCaseStatusFailed)
+			require.Len(t, failedTests, 1, "Expected only the configured custom error to be treated as a failure")
+			assert.EqualValues(t, "Assertion Test: TestContract.failCustomError(uint256)", failedTests[0].Name())
+
+			// Check that the shrunk call sequence still reverts with Insolvent(uint256) (selector 0x70cb15f5).
+			callSequence := *failedTests[0].CallSequence()
+			returnData := callSequence[len(callSequence)-1].ChainReference.MessageResults().ExecutionResult.ReturnData
+			require.GreaterOrEqual(t, len(returnData), 4)
+			assert.Equal(t, "70cb15f5", hex.EncodeToString(returnData[:4]))
+		},
+	})
+}
+
+// TestAssertionsCustomErrorsUnresolved runs tests to ensure the fuzzer fails to start if a custom error configured to be
+// treated as a failing case does not match the signature of an error in the compiled contract ABIs.
+func TestAssertionsCustomErrorsUnresolved(t *testing.T) {
+	// Type aliases, parameter names, selectors and unknown errors do not match any compiled error signature.
+	for _, customError := range []string{"Insolvent(uint)", "Insolvent(uint256 value)", "0x70cb15f5", "Missing()"} {
+		t.Run(customError, func(t *testing.T) {
+			runFuzzerTest(t, &fuzzerSolcFileTest{
+				filePath: "testdata/contracts/assertions/assert_custom_error.sol",
+				configUpdates: func(config *config.ProjectConfig) {
+					config.Fuzzing.TargetContracts = []string{"TestContract"}
+					config.Fuzzing.Testing.AssertionTesting.FailOnCustomErrors = []string{customError}
+					config.Slither.UseSlither = false
+				},
+				method: func(f *fuzzerTestContext) {
+					// Start the fuzzer and check that it failed due to the unresolved custom error.
+					err := f.fuzzer.Start()
+					require.Error(t, err)
+					assert.ErrorContains(t, err, fmt.Sprintf("custom error %q in failOnCustomErrors was not found", customError))
+				},
+			})
 		})
 	}
 }

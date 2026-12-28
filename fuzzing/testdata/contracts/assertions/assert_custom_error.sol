@@ -1,5 +1,11 @@
 // This contract ensures the fuzzer reports an assertion failure when a tested method reverts with a custom error that
 // was configured to be treated as a failing case, and does not report one for custom errors that were not configured.
+// This interface declares an error which only an external contract would raise. It ensures errors which are only declared
+// in interfaces can be configured as failing cases.
+interface IExternal {
+    error Locked();
+}
+
 contract TestContract {
     error Insolvent(uint256 value);
     error Unauthorized();

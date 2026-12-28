@@ -166,13 +166,12 @@ contract MyContract {
 - **Type**: [String]
 - **Description**: A list of Solidity [custom errors](https://docs.soliditylang.org/en/latest/contracts.html#errors-and-the-revert-statement)
   that should be treated as a failing case. If a tested method reverts with one of these errors, an assertion failure is
-  reported (and the call sequence is shrunk and saved as a reproducer), just as it would be for an `assert(false)`.
-  Each entry may either be an error signature (e.g. `InsufficientBalance(uint256,uint256)`) or a 4-byte error selector
-  in hex (e.g. `0xcf479181`). Signatures must not contain parameter names or whitespace. Type aliases such as `uint`,
-  `int` and `byte` are canonicalized (including within arrays and tuples), so `InsufficientBalance(uint,uint)` is
-  equivalent to the example above. User-defined types must be written as their ABI types: a tuple for a struct
-  (e.g. `(address,uint256)`), `uint8` for an enum, and `address` for a contract or interface. Invalid signatures are
-  rejected when the configuration is loaded.
+  reported, just as it would be for an `assert(false)`. The call sequence is shrunk to one that reverts with the same
+  error and saved as a reproducer. Each entry is an error signature as it appears in the compiled contract ABIs (e.g.
+  `InsufficientBalance(uint256,uint256)`): canonical ABI types (`uint256`, not `uint`), no parameter names and no
+  whitespace. Struct parameters are written as tuples (e.g. `(address,uint256)`), enums as `uint8`, user-defined value
+  types as their underlying type, and contracts or interfaces as `address`. Each entry must match an error in the ABI of
+  a compiled contract or interface, otherwise the fuzzer fails to start.
   > **Note**: Only the revert data returned by the tested method is checked. A custom error raised in a nested call is
   > only detected if it is bubbled up (re-thrown) by the tested method.
 - **Default**: `[]`
