@@ -71,6 +71,7 @@
   - [parseUint](./cheatcodes/parse_uint.md)
   - [parseBool](./cheatcodes/parse_bool.md)
   - [parseAddress](./cheatcodes/parse_address.md)
+  - [Assertion cheatcodes](./cheatcodes/assertions.md)
 - [Console Logging](./console_logging.md)
 
 [FAQ](./faq.md)
