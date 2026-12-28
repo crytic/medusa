@@ -360,8 +360,8 @@ func (t *OptimizationTestCaseProvider) callSequencePostCallTest(worker *FuzzerWo
 						return fmt.Errorf("optimized call sequence failed to maximize value")
 					}
 
-					// Update the call sequence and trace together.
-					testCase.recordShrunkSequence(shrunkenCallSequence, executionTrace)
+					// Record any improvement discovered while shrinking.
+					testCase.recordShrunkSequence(shrunkenCallSequence, executionTrace, shrunkenSequenceNewValue)
 					return nil
 				},
 				RecordResultInCorpus: true,

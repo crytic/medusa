@@ -49,7 +49,7 @@ func TestOptimizationResultSequence(t *testing.T) {
 	require.EqualValues(t, 2, sequence[0].BlockNumberDelay)
 	first := tc.CallSequence()
 	sequence[0].BlockNumberDelay = 1
-	tc.recordShrunkSequence(sequence, nil)
+	tc.recordShrunkSequence(sequence, nil, big.NewInt(1))
 	sequence[0].BlockNumberDelay = 0
 	require.EqualValues(t, 2, (*first)[0].BlockNumberDelay)
 	require.EqualValues(t, 1, (*tc.CallSequence())[0].BlockNumberDelay)
