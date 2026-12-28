@@ -234,20 +234,22 @@ jobs:
           cache: npm
           cache-dependency-path: compilation/platforms/testdata/hardhat/basic_project/package-lock.json
 
-      - name: Install dependencies (parallel)
+      - name: Install pinned Python dependencies
         run: |
-          # Start Python tool installs in background
-          uv tool install solc-select &
-          UV_PID1=$!
-          uv tool install crytic-compile &
-          UV_PID2=$!
-          uv tool install slither-analyzer &
-          UV_PID3=$!
+          # Keep installs sequential so the first failed download stops the job.
+          uv tool install 'solc-select==1.2.0'
+          uv tool install 'crytic-compile==0.4.2'
+          uv tool install 'slither-analyzer==0.11.6'
 
-          # Check all three background jobs.
-          wait "$UV_PID1"
-          wait "$UV_PID2"
-          wait "$UV_PID3"
+      - name: Verify toolchain
+        run: |
+          node --version
+          npm --version
+          uv tool list
+          command -v solc-select
+          solc-select versions
+          crytic-compile --version
+          slither --version
 
       - name: Cache solc
         uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
