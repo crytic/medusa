@@ -13,6 +13,8 @@ Invoking this command without a `platform` argument will result in `medusa` usin
 Currently, the only other supported platform is `solc`. If you are using a compilation platform such as Foundry or Hardhat,
 it is best to use `crytic-compile`.
 
+If the file already exists, `medusa init` asks for confirmation. Enter `y` or `Y` to replace it. Any other answer leaves the file unchanged.
+
 ## Supported Flags
 
 ### `--out`
