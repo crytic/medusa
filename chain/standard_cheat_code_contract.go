@@ -806,6 +806,9 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 				return nil, cheatCodeRevertData([]byte(fmt.Sprintf("getCode error: contract not found: %s", contractName)))
 			}
 
+			if len(compiledContract.LibraryPlaceholders) > 0 || len(tracer.chain.blocks) < tracer.chain.linkedAt[contractName] {
+				return nil, cheatCodeRevertData([]byte(fmt.Sprintf("getCode error: unresolved library references: %s", contractName)))
+			}
 			bytecode := compiledContract.InitBytecode
 			if len(bytecode) == 0 {
 				return nil, cheatCodeRevertData([]byte(fmt.Sprintf("getCode error: contract bytecode is empty: %s", contractName)))
