@@ -125,10 +125,15 @@ func (t *OptimizationTestCase) recordHigherValue(value *big.Int, callSequence ca
 	return true
 }
 
-// recordShrunkSequence publishes the shrunken sequence with the trace it produced.
-func (t *OptimizationTestCase) recordShrunkSequence(callSequence calls.CallSequence, trace *executiontracer.ExecutionTrace) {
+// recordShrunkSequence publishes the shrunken sequence, trace and final value
+// unless another worker has already recorded a higher value.
+func (t *OptimizationTestCase) recordShrunkSequence(callSequence calls.CallSequence, trace *executiontracer.ExecutionTrace, value *big.Int) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
+	if value.Cmp(t.value) < 0 {
+		return
+	}
+	t.value = new(big.Int).Set(value)
 	t.callSequence = snapshotResultSequence(callSequence)
 	t.trace = trace
 }
