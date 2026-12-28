@@ -29,18 +29,12 @@ func removeReverts(sequence calls.CallSequence) calls.CallSequence {
 	// Track the delays of removed transactions until they are added to the next transaction we keep.
 	var removedNumberDelay, removedTimestampDelay uint64
 	for i, element := range sequence {
-		// Determine the delays which execution applies for this transaction. The first one always starts a new block.
-		// Others with no block number delay join the previous block, so their timestamp delay is not used. A new block
-		// advances the timestamp by at least one, and the block number by no more than the timestamp.
+		// Match call execution. Only a later call with both delays zero shares the previous block unchanged.
+		// A timestamp-only delay also advances the block number by one.
 		numberDelay, timestampDelay := element.BlockNumberDelay, element.BlockTimestampDelay
-		if i == 0 {
-			numberDelay = max(numberDelay, 1)
-		}
-		if numberDelay == 0 {
-			timestampDelay = 0
-		} else {
+		if i == 0 || numberDelay != 0 || timestampDelay != 0 {
 			timestampDelay = max(timestampDelay, 1)
-			numberDelay = min(numberDelay, timestampDelay)
+			numberDelay = min(max(numberDelay, 1), timestampDelay)
 		}
 
 		// Check if this transaction reverted using existing execution results. The last transaction is always kept.
