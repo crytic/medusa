@@ -86,6 +86,11 @@ func (s *testCaseState) transitionStatus(from TestCaseStatus, to TestCaseStatus)
 	if s.status != from {
 		return false
 	}
+	// An error or emergency shutdown may interrupt a claimed shrink. In that
+	// case the result is still incomplete, even when the campaign stops.
+	if s.failureClaimed && to == TestCaseStatusPassed {
+		return false
+	}
 	s.status = to
 	return true
 }
