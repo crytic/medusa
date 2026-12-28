@@ -153,7 +153,7 @@ If writing fails, Medusa logs the error and preserves the campaign exit status.
 | `durationSeconds` | How long the campaign ran                                                             |
 | `metrics`         | Calls and sequences tested, failed tests, gas used, corpus size and branches hit      |
 | `tests`           | Every test, see below                                                                 |
-| `coverage`        | Lines covered per source file, see below. Left out when coverage is disabled          |
+| `coverage`        | Lines by file. Omitted before corpus setup or when coverage is disabled               |
 
 Each entry in `tests` describes one test.
 
@@ -204,5 +204,6 @@ A `trace` describes a call and its nested calls and events.
 | `revertedOnlyLines` | The ranges of lines which were only executed by calls that reverted        |
 | `functions`         | Each named function with the `lines` it spans and whether it was `reached` |
 
-Line ranges have a `start` and an `end`, both 1-based and inclusive. A line counts as covered if it was executed at
-all, including by a call which later reverted.
+Line ranges have a `start` and an `end`, both 1-based and inclusive. Coverage includes lines executed by traced
+transactions, even when a call later reverted. Read-only property checks can appear in a failure trace without
+contributing to coverage.
