@@ -92,7 +92,7 @@ func (s *testCaseState) setFailed(callSequence calls.CallSequence, trace *execut
 	s.lock.Lock()
 	defer s.lock.Unlock()
 	s.status = TestCaseStatusFailed
-	s.callSequence = &callSequence
+	s.callSequence = snapshotResultSequence(callSequence)
 	s.trace = trace
 }
 
@@ -101,4 +101,32 @@ func (s *testCaseState) snapshot() (TestCaseStatus, *calls.CallSequence, *execut
 	s.lock.Lock()
 	defer s.lock.Unlock()
 	return s.status, s.callSequence, s.trace
+}
+
+// snapshotResultSequence retains the state visible when a test result is published.
+// A later shrink pass may retrace the same elements. The worker can also append
+// more transactions to the current block. Keep the existing execution data, but
+// copy the records whose fields or slice headers can still change.
+func snapshotResultSequence(sequence calls.CallSequence) *calls.CallSequence {
+	result := make(calls.CallSequence, len(sequence))
+	for i, element := range sequence {
+		if element == nil {
+			continue
+		}
+		saved := *element
+		if element.Call != nil {
+			message := *element.Call
+			saved.Call = &message
+		}
+		if element.ChainReference != nil {
+			ref := *element.ChainReference
+			if ref.Block != nil {
+				block := *ref.Block
+				ref.Block = &block
+			}
+			saved.ChainReference = &ref
+		}
+		result[i] = &saved
+	}
+	return &result
 }
