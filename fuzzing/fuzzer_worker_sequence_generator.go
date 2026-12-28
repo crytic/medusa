@@ -32,6 +32,9 @@ type CallSequenceGenerator struct {
 	// returned when calling PopSequenceElement.
 	fetchIndex int
 
+	// replayingTestResult distinguishes a saved failure from a coverage-only seed.
+	replayingTestResult bool
+
 	// prefetchModifyCallFunc describes the method to use to mutate the next indexed call sequence element, prior
 	// to its fetching by PopSequenceElement.
 	prefetchModifyCallFunc PrefetchModifyCallFunc
@@ -198,7 +201,8 @@ func (g *CallSequenceGenerator) InitializeNextSequence() (bool, error) {
 
 	// Check if there are any previously un-executed corpus call sequences. If there are, the fuzzer should execute
 	// those first.
-	unexecutedSequence := g.worker.fuzzer.corpus.UnexecutedCallSequence()
+	unexecutedSequence, savedResult := g.worker.fuzzer.corpus.NextReplay()
+	g.replayingTestResult = savedResult
 	if unexecutedSequence != nil {
 		g.baseSequence = *unexecutedSequence
 		return false, nil
