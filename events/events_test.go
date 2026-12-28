@@ -1,6 +1,8 @@
 package events
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -84,4 +86,32 @@ func TestEventPublishingAndSubscribing(t *testing.T) {
 	assert.EqualValues(t, expectedEventBEmitter2PublishCount, eventBEmitter2PublishCount)
 	assert.EqualValues(t, expectedEventAEmitter1PublishCount+expectedEventAEmitter2PublishCount, eventAEmitterGlobalPublishCount)
 	assert.EqualValues(t, expectedEventBEmitter1PublishCount+expectedEventBEmitter2PublishCount, eventBEmitterGlobalPublishCount)
+}
+
+// TestConcurrentGlobalSubscriptions checks that simultaneous subscriptions all survive.
+func TestConcurrentGlobalSubscriptions(t *testing.T) {
+	type event struct{}
+	var calls atomic.Int32
+	var wg sync.WaitGroup
+	var emitter EventEmitter[event]
+	for range 32 {
+		wg.Go(func() {
+			SubscribeAny(func(event) error { calls.Add(1); return nil })
+			assert.NoError(t, emitter.Publish(event{}))
+		})
+	}
+	wg.Wait()
+	calls.Store(0)
+	assert.NoError(t, emitter.Publish(event{}))
+	assert.EqualValues(t, 32, calls.Load())
+}
+
+// TestPublishNilInterface uses the declared interface type for global subscriptions.
+func TestPublishNilInterface(t *testing.T) {
+	type notification interface{ Notify() }
+	var emitter EventEmitter[notification]
+	called := false
+	SubscribeAny(func(n notification) error { called = n == nil; return nil })
+	assert.NoError(t, emitter.Publish(nil))
+	assert.True(t, called)
 }
