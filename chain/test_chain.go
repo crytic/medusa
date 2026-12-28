@@ -102,6 +102,10 @@ type TestChain struct {
 	// fork mode.
 	stateFactory      state.MedusaStateFactory
 	CompiledContracts map[string]*compilationTypes.CompiledContract
+
+	// linkedAt records the first block count at which a contract's libraries were available.
+	// Clones replay constructors before reaching the final state of this registry.
+	linkedAt map[string]int
 }
 
 // NewTestChain creates a simulated Ethereum backend used for testing, or returns an error if one occurred.
@@ -240,6 +244,7 @@ func newTestChainWithStateFactory(
 		vmConfigExtensions:      vmConfigExtensions,
 		stateFactory:            stateFactory,
 		CompiledContracts:       make(map[string]*compilationTypes.CompiledContract),
+		linkedAt:                make(map[string]int),
 	}
 
 	// Add our internal tracers to this chain.
@@ -280,6 +285,10 @@ func (t *TestChain) Clone(onCreateFunc func(chain *TestChain) error) (*TestChain
 	if err != nil {
 		return nil, err
 	}
+
+	// Copy the registry before callbacks or replay can invoke vm.getCode on the clone.
+	maps.Copy(targetChain.CompiledContracts, t.CompiledContracts)
+	maps.Copy(targetChain.linkedAt, t.linkedAt)
 
 	// If we have a provided function for our creation event, execute it now
 	if onCreateFunc != nil {
@@ -988,4 +997,11 @@ func (t *TestChain) emitContractChangeEvents(reverting bool, messageResults ...*
 		}
 	}
 	return nil
+}
+
+// RegisterLinkedContract exposes a linked artifact to vm.getCode from the current block onward.
+// This preserves the order in which constructors gain access to their dependencies on replay.
+func (t *TestChain) RegisterLinkedContract(name string, compiled *compilationTypes.CompiledContract) {
+	t.CompiledContracts[name] = compiled
+	t.linkedAt[name] = len(t.blocks)
 }
