@@ -234,9 +234,9 @@ func TestCryticDirectoryNoArgs(t *testing.T) {
 
 	// Execute our tests in the given test path
 	testutils.ExecuteInDirectory(t, contractDirectory, func() {
-		// Include npm output if fixture setup fails.
-		out, err := exec.Command("npm", "install").CombinedOutput()
-		if !assert.NoErrorf(t, err, "npm install failed:\n%s", string(out)) {
+		// Install the exact dependencies recorded in package-lock.json.
+		out, err := exec.Command("npm", "ci", "--no-audit", "--no-fund").CombinedOutput()
+		if !assert.NoErrorf(t, err, "npm ci failed:\n%s", string(out)) {
 			return
 		}
 
