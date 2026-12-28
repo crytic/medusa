@@ -42,8 +42,9 @@ func TestLastCoverageIncrease(t *testing.T) {
 	hit(1)
 	require.NoError(t, c.CheckSequenceCoverageAndUpdate(nil, nil, false))
 	require.Equal(t, first, c.LastCoverageIncrease())
+	c.lastCoverageIncrease.Store(1) // Distinguish a new time from a timestamp recorded only once.
 	hit(2)
-	require.False(t, c.LastCoverageIncrease().Before(first))
+	require.Greater(t, c.LastCoverageIncrease().UnixNano(), int64(1))
 
 	require.NoError(t, c.Initialize(base, nil))
 	require.True(t, c.LastCoverageIncrease().IsZero())
