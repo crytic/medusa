@@ -157,26 +157,10 @@ func cmdRunFuzz(cmd *cobra.Command, args []string) error {
 		return exitcodes.NewErrorWithExitCode(fuzzErr, exitcodes.ExitCodeHandledError)
 	}
 
-	// Buffer one interrupt during setup. Only call Terminate after Start has
-	// initialized both cancellation functions.
-	interrupts := make(chan os.Signal, 1)
-	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(interrupts)
-	done := make(chan struct{})
-	defer close(done)
-	fuzzer.Events.FuzzerStarting.Subscribe(func(fuzzing.FuzzerStartingEvent) error {
-		go func() {
-			select {
-			case <-interrupts:
-				fuzzer.Terminate()
-			case <-done:
-			}
-		}()
-		return nil
-	})
-
-	// Start the fuzzing process with our cancellable context.
-	fuzzErr = fuzzer.Start()
+	// Deliver interrupts to both setup and active workers through the same context.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fuzzErr = fuzzer.StartWithContext(ctx)
 	if fuzzErr != nil {
 		return exitcodes.NewErrorWithExitCode(fuzzErr, exitcodes.ExitCodeHandledError)
 	}
