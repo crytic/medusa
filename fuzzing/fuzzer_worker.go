@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math/big"
 	"math/rand"
+	"slices"
 
 	"github.com/crytic/medusa/logging/colors"
 
@@ -163,7 +164,7 @@ func (fw *FuzzerWorker) ValueMutator() valuegeneration.ValueMutator {
 // should have in the corpus' weighted random chooser.
 func (fw *FuzzerWorker) getNewCorpusCallSequenceWeight() *big.Int {
 	// Return our weight, ensuring it is non-zero.
-	return new(big.Int).Add(fw.workerMetrics().sequencesTested, big.NewInt(1))
+	return new(big.Int).Add(new(big.Int).SetUint64(fw.workerMetrics().sequencesTested.Load()), big.NewInt(1))
 }
 
 // onChainContractDeploymentAddedEvent is the event callback used when the chain detects a new contract deployment.
@@ -351,6 +352,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 
 	// Define our shrink requests we'll collect during execution.
 	shrinkCallSequenceRequests := make([]ShrinkCallSequenceRequest, 0)
+	acceptedPrefix := make(calls.CallSequence, 0, fw.fuzzer.config.Fuzzing.CallSequenceLength)
+	assumeRejects := uint64(0)
+	assumptionRejected := false
 
 	// Our "fetch next call" method will generate new calls as needed, if we are generating a new sequence.
 	fetchElementFunc := func(currentIndex int) (*calls.CallSequenceElement, error) {
@@ -372,9 +376,36 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 	// request for a shrunk call sequence, we exit our call sequence execution immediately to go fulfill the shrink
 	// request. Additionally, the execution check function will also attempt to add any return data to the value set for
 	// this call sequence. Note that the value set is reset after each call sequence (see the defer section above)
-	executionCheckFunc := func(currentlyExecutedSequence calls.CallSequence) (bool, error) {
+	executionCheckFunc := func(executedSegment calls.CallSequence) (bool, error) {
+		currentlyExecutedSequence := executedSegment
+		if len(acceptedPrefix) > 0 {
+			currentlyExecutedSequence = append(slices.Clip(acceptedPrefix), executedSegment...)
+		}
+
 		// Get the last call sequence element that was executed
 		latestCallSequenceElement := currentlyExecutedSequence[len(currentlyExecutedSequence)-1]
+		latestMessageResult := latestCallSequenceElement.ChainReference.MessageResults()
+
+		// vm.assume(false) rejects the fuzz input. Stop before mining return values, updating coverage or corpus,
+		// running tests, or counting the call as an ordinary revert.
+		if chain.IsAssumeResult(latestMessageResult.ExecutionResult) {
+			assumptionRejected = true
+			fw.workerMetrics().assumeRejects.Add(1)
+			if utils.CheckContextDone(fw.fuzzer.ctx) {
+				return true, nil
+			}
+
+			maxAssumeRejects := fw.fuzzer.config.Fuzzing.MaxAssumeRejects
+			if maxAssumeRejects > 0 && assumeRejects >= maxAssumeRejects {
+				return true, fmt.Errorf(
+					"vm.assume rejected too many inputs while generating one call sequence (%d allowed)",
+					maxAssumeRejects,
+				)
+			}
+			assumeRejects++
+			return true, nil
+		}
+
 		// Get the decoded return values and add it to the base value set
 		// Don't throw an error since we care more about coverage than adding the return values to the base value set
 		decodedReturnValues, err := latestCallSequenceElement.DecodedReturnValues()
@@ -400,9 +431,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		}
 
 		// Update our metrics
-		fw.workerMetrics().callsTested.Add(fw.workerMetrics().callsTested, big.NewInt(1))
+		fw.workerMetrics().callsTested.Add(1)
 		lastCallSequenceElement := currentlyExecutedSequence[len(currentlyExecutedSequence)-1]
-		fw.workerMetrics().gasUsed.Add(fw.workerMetrics().gasUsed, new(big.Int).SetUint64(lastCallSequenceElement.ChainReference.Block.MessageResults[lastCallSequenceElement.ChainReference.TransactionIndex].Receipt.GasUsed))
+		fw.workerMetrics().gasUsed.Add(lastCallSequenceElement.ChainReference.MessageResults().Receipt.GasUsed)
 		fw.workerMetrics().updateRevertMetrics(lastCallSequenceElement)
 
 		// If our fuzzer context or the emergency context is cancelled, exit out immediately without results.
@@ -414,18 +445,82 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		return len(shrinkCallSequenceRequests) > 0, nil
 	}
 
-	// Execute our call sequence.
+	// Execute the call sequence. If vm.assume rejects a generated call, rebuild the accepted prefix from the testing
+	// base and retry that same sequence depth with a newly generated call.
 	var executedSequence calls.CallSequence
-	executedSequence, err = calls.ExecuteCallSequenceIteratively(fw.chain, fetchElementFunc, executionCheckFunc)
-
-	// If we encountered an error, report it.
-	if err != nil {
-		// If a corpus element fails to execute, log it (in debug mode) and exit the function early
-		if !isNewSequence {
-			fw.fuzzer.logger.Debug("[Worker ", fw.workerIndex, "] corpus element has been disabled due to an error:", err)
+	for {
+		if utils.CheckContextDone(fw.fuzzer.ctx) {
 			return nil, nil
 		}
-		return nil, err
+		assumptionRejected = false
+
+		var executedSegment calls.CallSequence
+		executedSegment, err = calls.ExecuteCallSequenceIteratively(fw.chain, fetchElementFunc, executionCheckFunc)
+
+		// If we encountered an error, report it.
+		if err != nil {
+			// If a corpus element fails to execute, log it (in debug mode) and exit the function early
+			if !isNewSequence {
+				fw.fuzzer.logger.Debug("[Worker ", fw.workerIndex, "] corpus element has been disabled due to an error:", err)
+				return nil, nil
+			}
+			return nil, err
+		}
+
+		if !assumptionRejected {
+			executedSequence = append(acceptedPrefix, executedSegment...)
+			break
+		}
+
+		// A disabled reject limit must not prevent a timeout or an explicit stop from ending the campaign.
+		if utils.CheckContextDone(fw.fuzzer.ctx) {
+			return nil, nil
+		}
+
+		// Saved corpus sequences are immutable. If one now rejects because of vm.assume, disable it rather than
+		// replacing one of its calls.
+		if !isNewSequence {
+			return nil, nil
+		}
+
+		if len(executedSegment) == 0 {
+			return nil, fmt.Errorf("vm.assume rejected a call that was not recorded in the executed sequence")
+		}
+		acceptedPrefix = append(acceptedPrefix, executedSegment[:len(executedSegment)-1]...)
+
+		err = fw.sequenceGenerator.RejectLastSequenceElement()
+		if err != nil {
+			return nil, err
+		}
+
+		err = fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex)
+		if err != nil {
+			return nil, fmt.Errorf("could not reset the chain after vm.assume rejected an input: %w", err)
+		}
+
+		// Rebuild transaction references on fresh elements: a test hook or
+		// coverage entry may still own the original prefix. Stop on the first
+		// cancellation or nondeterministic rejection, before any more calls run.
+		replay := func(i int) (*calls.CallSequenceElement, error) {
+			if i >= len(acceptedPrefix) || utils.CheckContextDone(fw.fuzzer.ctx) {
+				return nil, nil
+			}
+			element := *acceptedPrefix[i]
+			return &element, nil
+		}
+		checkReplay := func(seq calls.CallSequence) (bool, error) {
+			if utils.CheckContextDone(fw.fuzzer.ctx) {
+				return true, nil
+			}
+			if chain.IsAssumeResult(seq[len(seq)-1].ChainReference.MessageResults().ExecutionResult) {
+				return true, fmt.Errorf("an accepted call prefix produced vm.assume(false) when replayed; accepted-prefix calls must be deterministic")
+			}
+			return false, nil
+		}
+		acceptedPrefix, err = calls.ExecuteCallSequenceIteratively(fw.chain, replay, checkReplay)
+		if err != nil {
+			return nil, fmt.Errorf("could not replay the accepted call prefix after vm.assume rejected an input: %w", err)
+		}
 	}
 
 	// If our fuzzer context is done, exit out immediately without results.
@@ -486,7 +581,14 @@ func (fw *FuzzerWorker) testShrunkenCallSequence(possibleShrunkSequence calls.Ca
 	// Our "post-execution check" method will check coverage and call all testing functions. If one returns a
 	// request for a shrunk call sequence, we exit our call sequence execution immediately to go fulfill the shrink
 	// request.
+	assumptionRejected := false
 	executionCheckFunc := func(currentlyExecutedSequence calls.CallSequence) (bool, error) {
+		latestCallSequenceElement := currentlyExecutedSequence[len(currentlyExecutedSequence)-1]
+		if chain.IsAssumeResult(latestCallSequenceElement.ChainReference.MessageResults().ExecutionResult) {
+			assumptionRejected = true
+			return true, nil
+		}
+
 		// Check for updates to coverage and corpus (using only the section of the sequence we tested so far).
 		// If we detect coverage changes, add this sequence.
 		seqErr := fw.fuzzer.corpus.CheckSequenceCoverageAndUpdate(currentlyExecutedSequence, fw.getNewCorpusCallSequenceWeight(), true)
@@ -508,6 +610,11 @@ func (fw *FuzzerWorker) testShrunkenCallSequence(possibleShrunkSequence calls.Ca
 	_, err = calls.ExecuteCallSequenceIteratively(fw.chain, fetchElementFunc, executionCheckFunc)
 	if err != nil {
 		return false, err
+	}
+
+	// A rejected fuzz input cannot prove that a shrink candidate still reproduces a failure.
+	if assumptionRejected {
+		return false, nil
 	}
 
 	// If the emergency context is cancelled, we exit out immediately without results.
@@ -544,7 +651,8 @@ func (fw *FuzzerWorker) shrinkCallSequence(shrinkRequest ShrinkCallSequenceReque
 	shrinkAttempts := uint64(0)
 
 	// Set shrinking flag and log start
-	fw.workerMetrics().shrinking = true
+	fw.workerMetrics().shrinking.Store(true)
+	defer fw.workerMetrics().shrinking.Store(false)
 	fw.fuzzer.logger.Info("[Worker ", fw.workerIndex, "] Shrinking call sequence for ", colors.GreenBold,
 		shrinkRequest.TestName, colors.Bold, " with ", len(shrinkRequest.CallSequenceToShrink), " call(s)")
 
@@ -595,8 +703,6 @@ func (fw *FuzzerWorker) shrinkCallSequence(shrinkRequest ShrinkCallSequenceReque
 
 	fw.fuzzer.logger.Info("[Worker ", fw.workerIndex, "] Shrinking complete after ",
 		shrinkAttempts, " attempts (limit: ", shrinkLimit, ")")
-
-	fw.workerMetrics().shrinking = false
 
 	// If the shrink request wanted the sequence recorded in the corpus, do so now.
 	if shrinkRequest.RecordResultInCorpus {
@@ -706,7 +812,7 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 	}
 
 	// Increase our generation metric as we successfully generated a test node
-	fw.workerMetrics().workerStartupCount.Add(fw.workerMetrics().workerStartupCount, big.NewInt(1))
+	fw.workerMetrics().workerStartupCount.Add(1)
 
 	// Save the current block index as all contracts have been deployed at this point, and we'll want to revert
 	// to this state between testing.
@@ -797,7 +903,7 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 		}
 
 		// Update our sequences tested metrics
-		fw.workerMetrics().sequencesTested.Add(fw.workerMetrics().sequencesTested, big.NewInt(1))
+		fw.workerMetrics().sequencesTested.Add(1)
 		sequencesTested++
 	}
 
