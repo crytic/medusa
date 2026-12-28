@@ -149,17 +149,17 @@ The fuzzing configuration defines the parameters for the fuzzing campaign.
 ### `blockNumberDelayMax`
 
 - **Type**: Integer
-- **Description**: Defines the maximum block number jump the fuzzer should make between test transactions. The fuzzer
-  will use this value to make the next block's `block.number` between `[1, blockNumberDelayMax]` more than that of the previous
-  block. Jumping `block.number` allows `medusa` to enter code paths that require a given number of blocks to pass.
+- **Description**: Limits the block number delay the fuzzer requests between transactions. Even when this setting is
+  zero, a positive timestamp delay advances `block.number` by one. When both delays are zero, transactions can share
+  the pending block. The block number cannot advance by more than the number of seconds elapsed.
 - **Default**: `60_480`
 
 ### `blockTimestampDelayMax`
 
 - **Type**: Integer
-- **Description**: The number of the maximum block timestamp jump the fuzzer should make between test transactions.
-  The fuzzer will use this value to make the next block's `block.timestamp` between `[1, blockTimestampDelayMax]` more
-  than that of the previous block. Jumping `block.timestamp` allows `medusa` to enter code paths that require a given amount of time to pass.
+- **Description**: Limits the timestamp delay in seconds the fuzzer requests between transactions. For example,
+  a delay of 37 seconds advances `block.timestamp` by 37 even if the requested block number delay is zero.
+  Starting a new block advances the timestamp by at least one second.
 - **Default**: `604_800`
 
 ### `transactionGasLimit`
