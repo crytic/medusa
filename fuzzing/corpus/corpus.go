@@ -57,6 +57,9 @@ type Corpus struct {
 	// validCallSequences tracks how many call sequences in the corpus are valid when the corpus is re-run.
 	validCallSequences atomic.Uint64
 
+	// lastCoverageIncrease stores the most recent coverage increase as Unix nanoseconds.
+	lastCoverageIncrease atomic.Int64
+
 	// logger describes the Corpus's log object that can be used to log important events
 	logger *logging.Logger
 }
@@ -261,8 +264,19 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 
 	// This value will increment as call sequences in the corpus are executed and marked as valid.
 	c.validCallSequences.Store(0)
+	c.lastCoverageIncrease.Store(0)
 
 	return nil
+}
+
+// LastCoverageIncrease returns the time coverage last increased, or the zero time if it has not increased since the
+// corpus was initialized.
+func (c *Corpus) LastCoverageIncrease() time.Time {
+	nanoseconds := c.lastCoverageIncrease.Load()
+	if nanoseconds == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, nanoseconds).UTC()
 }
 
 // CoverageMaps exposes coverage details for all call sequences known to the corpus.
@@ -405,6 +419,14 @@ func (c *Corpus) CheckSequenceCoverageAndUpdate(callSequence calls.CallSequence,
 
 	// If we had an increase in coverage, we save the sequence.
 	if coverageUpdated {
+		// Concurrent merges may finish in a different order. Never move the timestamp backwards.
+		now := time.Now().UnixNano()
+		for previous := c.lastCoverageIncrease.Load(); previous < now; previous = c.lastCoverageIncrease.Load() {
+			if c.lastCoverageIncrease.CompareAndSwap(previous, now) {
+				break
+			}
+		}
+
 		// If we achieved new coverage, save this sequence for mutation purposes.
 		err = c.addCallSequence(c.callSequenceFiles, callSequence, true, mutationChooserWeight, flushImmediately)
 		if err != nil {
