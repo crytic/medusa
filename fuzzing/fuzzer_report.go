@@ -2,6 +2,7 @@ package fuzzing
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/crytic/medusa/fuzzing/corpus"
@@ -134,6 +135,24 @@ func (f *Fuzzer) buildReport(includeCoverage bool) (*report.Campaign, error) {
 		campaignReport.Metrics.BranchesHit = campaignCorpus.CoverageMaps().BranchesHit()
 	}
 	return campaignReport, nil
+}
+
+// SourceCoverage returns the current per-line source analysis. It can be called from other
+// goroutines during a campaign. It returns nil when coverage is disabled or no corpus is ready.
+func (f *Fuzzer) SourceCoverage() (*coverage.SourceAnalysis, error) {
+	f.campaignLock.RLock()
+	defer f.campaignLock.RUnlock()
+	analysis, err := f.analyzeSourceCoverage()
+	if err != nil || analysis == nil {
+		return nil, err
+	}
+	// Source lines normally refer to the compiler cache. Keep that storage private.
+	for _, file := range analysis.Files {
+		for _, line := range file.Lines {
+			line.Contents = slices.Clone(line.Contents)
+		}
+	}
+	return analysis, nil
 }
 
 // describeTestCase freezes each built-in result before formatting its message. In particular the best
