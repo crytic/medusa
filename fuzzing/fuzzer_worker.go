@@ -345,7 +345,8 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 	}
 
 	// Account for disabled entries as well as successful replays.
-	if !isNewSequence {
+	startupReplay := !isNewSequence && !fw.sequenceGenerator.replayingExternal
+	if startupReplay {
 		defer fw.fuzzer.finishCorpusReplay()
 	}
 
@@ -435,7 +436,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 
 	// We successfully executed a corpus element
 	if !isNewSequence {
-		fw.fuzzer.corpus.IncrementValid()
+		if startupReplay {
+			fw.fuzzer.corpus.IncrementValid()
+		}
 		// If there are no shrink requests that means this is not a test result call sequence, so we can mark it for mutation.
 		if len(shrinkCallSequenceRequests) == 0 {
 			// We don't really want an error here to stop fuzzing, so we ignore it.

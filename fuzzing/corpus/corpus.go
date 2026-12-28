@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"encoding/json"
 	"math/rand"
 
 	"bytes"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/crytic/medusa-geth/common"
+	"github.com/crytic/medusa-geth/crypto"
 	"github.com/crytic/medusa/chain"
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/contracts"
@@ -53,6 +55,9 @@ type Corpus struct {
 	// remainingTestResults counts the saved failures at the front of the replay queue.
 	// Access it under callSequencesLock alongside the queue.
 	remainingTestResults int
+
+	// queuedExternal counts live submissions at the tail of the queue under callSequencesLock.
+	queuedExternal int
 
 	// mutationTargetSequenceChooser is a provider that allows for weighted random selection of callSequences. If a
 	// call sequence was not found to be compatible with this run, it is not added to the chooser.
@@ -262,6 +267,7 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 	totalSequences := len(c.callSequenceFiles.files) + len(c.testResultSequenceFiles.files)
 	c.unexecutedCallSequences = make([]calls.CallSequence, 0, totalSequences)
 	c.remainingTestResults = len(c.testResultSequenceFiles.files)
+	c.queuedExternal = 0
 	for _, sequenceFileData := range c.testResultSequenceFiles.files {
 		sequence, err := corpusOwnedCopy(sequenceFileData.data)
 		if err != nil {
@@ -343,7 +349,7 @@ func corpusOwnedCopy(sequence calls.CallSequence) (calls.CallSequence, error) {
 // addCallSequence adds a copy of a call sequence to the corpus in a given corpus directory.
 // Returns an error, if one occurs.
 func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int, flushImmediately bool) error {
-	added, err := c.addCallSequenceLocked(sequenceFiles, sequence, useInMutations, mutationChooserWeight)
+	added, err := c.addCallSequenceLocked(sequenceFiles, sequence, useInMutations, mutationChooserWeight, nil)
 	if err != nil || !added {
 		return err
 	}
@@ -357,7 +363,7 @@ func (c *Corpus) addCallSequence(sequenceFiles *corpusDirectory[calls.CallSequen
 
 // addCallSequenceLocked performs the part of addCallSequence which modifies the call sequence lists.
 // Returns a boolean indicating whether the sequence was added (false if it was a duplicate), and an error if one occurs.
-func (c *Corpus) addCallSequenceLocked(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int) (bool, error) {
+func (c *Corpus) addCallSequenceLocked(sequenceFiles *corpusDirectory[calls.CallSequence], sequence calls.CallSequence, useInMutations bool, mutationChooserWeight *big.Int, replay calls.CallSequence) (bool, error) {
 	// Acquire a thread lock during modification of call sequence lists.
 	c.callSequencesLock.Lock()
 	defer c.callSequencesLock.Unlock()
@@ -402,7 +408,82 @@ func (c *Corpus) addCallSequenceLocked(sequenceFiles *corpusDirectory[calls.Call
 		}
 		c.mutationTargetSequenceChooser.AddChoices(randomutils.NewWeightedRandomChoice(sequence, mutationChooserWeight))
 	}
+	// Publish the worker copy together with the corpus entry, before a duplicate can be observed.
+	if replay != nil {
+		c.unexecutedCallSequences = append(c.unexecutedCallSequences, replay)
+		c.queuedExternal++
+		c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
+	}
 	return true, nil
+}
+
+// AddExternalCallSequence submits a fully populated sequence for worker replay. The worker checks the
+// sequence before making it available for mutation. Duplicates return false. If flushing fails after
+// insertion, this returns true with an error and the caller can retry Flush.
+func (c *Corpus) AddExternalCallSequence(sequence calls.CallSequence) (bool, error) {
+	// Store the same detached representation as a corpus loaded from disk. The worker resolves
+	// its own copy against its deployed contracts and can modify that copy during replay.
+	data, err := encodeExternalSequence(sequence)
+	if err != nil {
+		return false, err
+	}
+	var stored calls.CallSequence
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return false, err
+	}
+	var replay calls.CallSequence
+	if err := json.Unmarshal(data, &replay); err != nil {
+		return false, err
+	}
+	added, err := c.addCallSequenceLocked(c.callSequenceFiles, stored, false, nil, replay)
+	if err != nil || !added {
+		return false, err
+	}
+	return true, c.Flush()
+}
+
+// encodeExternalSequence checks the values before hashing or publishing the sequence.
+func encodeExternalSequence(sequence calls.CallSequence) (data []byte, err error) {
+	// geth ABI packing uses reflection and can panic for typed nil arguments.
+	// Only recover while validating caller input, before acquiring the corpus lock.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			data = nil
+			err = fmt.Errorf("invalid call sequence: %v", recovered)
+		}
+	}()
+	if len(sequence) == 0 {
+		return nil, fmt.Errorf("cannot queue an empty sequence")
+	}
+	for i, element := range sequence {
+		if element == nil || element.Call == nil {
+			return nil, fmt.Errorf("call %d is missing", i+1)
+		}
+		call := element.Call
+		for _, value := range []*big.Int{call.Value, call.GasPrice, call.GasFeeCap, call.GasTipCap} {
+			if value == nil || value.Sign() < 0 || value.BitLen() > 256 {
+				return nil, fmt.Errorf("call %d requires unsigned 256-bit value and gas fields", i+1)
+			}
+		}
+		if call.DataAbiValues != nil {
+			if call.To == nil {
+				return nil, fmt.Errorf("call %d cannot bind ABI values for contract creation", i+1)
+			}
+			method := call.DataAbiValues.Method
+			if method == nil || method.Sig == "" || !bytes.Equal(method.ID, crypto.Keccak256([]byte(method.Sig))[:4]) {
+				return nil, fmt.Errorf("call %d requires a resolvable ABI method signature", i+1)
+			}
+			data, err := call.DataAbiValues.Pack()
+			if err != nil {
+				return nil, fmt.Errorf("call %d: %w", i+1, err)
+			}
+			if !bytes.Equal(data, call.Data) {
+				return nil, fmt.Errorf("call %d has inconsistent ABI values and calldata", i+1)
+			}
+		}
+	}
+
+	return json.Marshal(sequence)
 }
 
 // AddTestResultCallSequence adds a call sequence recorded to the corpus due to a test case provider flagging it to be
@@ -498,13 +579,24 @@ func (c *Corpus) UnexecutedCallSequence() *calls.CallSequence {
 	return sequence
 }
 
-// NextReplay removes one item from the replay queue and reports whether it came
-// from test_results. A coverage seed may expose a failure for the first time.
-func (c *Corpus) NextReplay() (*calls.CallSequence, bool) {
+// ReplayOrigin distinguishes startup entries from live submissions.
+type ReplayOrigin uint8
+
+const (
+	// ReplaySeed is an existing coverage seed.
+	ReplaySeed ReplayOrigin = iota
+	// ReplayTestResult is a previously recorded failure.
+	ReplayTestResult
+	// ReplayExternal is a sequence submitted during the current campaign.
+	ReplayExternal
+)
+
+// NextReplay removes the next sequence and identifies its origin. The origin is meaningful only for a non-nil sequence.
+func (c *Corpus) NextReplay() (*calls.CallSequence, ReplayOrigin) {
 	// Prior to thread locking, if we have no un-executed call sequences, quit.
 	// This is a speed optimization, as thread locking on a central component affects performance.
 	if c.unexecutedCallSequenceCount.Load() == 0 {
-		return nil, false
+		return nil, ReplaySeed
 	}
 
 	// Acquire a thread lock for the duration of this method.
@@ -514,13 +606,17 @@ func (c *Corpus) NextReplay() (*calls.CallSequence, bool) {
 	// Check that we have an item now that the thread is locked. This must be performed again as an item could've
 	// been removed between time of check (the prior exit condition) and time of use (thread locked operations).
 	if len(c.unexecutedCallSequences) == 0 {
-		return nil, false
+		return nil, ReplaySeed
 	}
 
 	// Otherwise obtain the first item and remove it from the slice.
-	savedResult := c.remainingTestResults > 0
-	if savedResult {
+	origin := ReplaySeed
+	if c.remainingTestResults > 0 {
 		c.remainingTestResults--
+		origin = ReplayTestResult
+	} else if len(c.unexecutedCallSequences) == c.queuedExternal {
+		c.queuedExternal--
+		origin = ReplayExternal
 	}
 	firstSequence := c.unexecutedCallSequences[0]
 	c.unexecutedCallSequences[0] = nil // Release the popped copy before the worker attaches execution results.
@@ -528,7 +624,7 @@ func (c *Corpus) NextReplay() (*calls.CallSequence, bool) {
 	c.unexecutedCallSequenceCount.Store(int64(len(c.unexecutedCallSequences)))
 
 	// Return the first sequence
-	return &firstSequence, savedResult
+	return &firstSequence, origin
 }
 
 // Flush writes corpus changes to disk. Returns an error if one occurs.
