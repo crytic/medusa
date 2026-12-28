@@ -15,6 +15,7 @@ interface Vm {
     function expectRevert(bytes calldata revertData, address reverter, uint64 count) external;
 
     function warp(uint256 timestamp) external;
+    function assume(bool condition) external;
 }
 
 interface Console {
@@ -78,6 +79,20 @@ contract TestContract {
     constructor() {
         reverter = new Reverter();
         bubbler = new Bubbler(reverter);
+    }
+
+    function rejectInput() external {
+        vm.assume(false);
+    }
+
+    function testDirectRejection() external {
+        vm.expectRevert();
+        vm.assume(false);
+    }
+
+    function testNestedRejection() external {
+        vm.expectRevert();
+        this.rejectInput();
     }
 
     // Calling this function invokes every supported expectRevert overload.

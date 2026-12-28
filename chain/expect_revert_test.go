@@ -846,3 +846,29 @@ func TestExpectRevertMatchesOnlyCanonicalReasons(t *testing.T) {
 		require.False(t, expected.matches(vm.CallFrameResult{Output: reason, Err: vm.ErrExecutionReverted}, nil))
 	}
 }
+
+func TestExpectRevertAssumptionPrecedence(t *testing.T) {
+	raw := vm.CallFrameResult{Output: []byte(assumeMagicReturnData), Err: vm.ErrExecutionReverted}
+	context := vm.CallFrameContext{OpCode: vm.CALL, Depth: 1}
+	for _, expectation := range []*expectRevertExpectation{
+		{remaining: 1},
+		{allowCount: true, remaining: 0},
+		{remaining: 1, hasData: true, data: []byte("different")},
+	} {
+		tracer, owner := newTargetedExpectRevertTracerForTest(expectation)
+		require.Equal(t, raw, tracer.overrideCallFrameResult(context, raw))
+		require.False(t, tracer.expectRevertFailed)
+		require.Same(t, expectation, owner.expectRevert)
+	}
+
+	// A failure which is already sticky still cannot be hidden.
+	tracer, _ := newTargetedExpectRevertTracerForTest(&expectRevertExpectation{remaining: 1})
+	tracer.expectRevertFailed = true
+	requireExpectRevertAssertionFailureForTest(t, tracer.overrideCallFrameResult(context, raw))
+
+	// An ABI-encoded error with the same text is an ordinary revert.
+	tracer, _ = newTargetedExpectRevertTracerForTest(&expectRevertExpectation{remaining: 1})
+	encoded := encodeExpectRevertStringForTest(t, errorStringSelector, assumeMagicReturnData)
+	result := tracer.overrideCallFrameResult(context, vm.CallFrameResult{Err: vm.ErrExecutionReverted, Output: encoded})
+	require.NoError(t, result.Err)
+}

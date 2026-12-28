@@ -140,6 +140,12 @@ func (t *cheatCodeTracer) overrideCallFrameResult(context vm.CallFrameContext, r
 		return result
 	}
 
+	// A rejected input must reach the worker unchanged, even when the
+	// owner exits with a pending expectation. Keep prior failures sticky.
+	if !t.expectRevertFailed && isAssumeRevert(result.Err, result.Output) {
+		return result
+	}
+
 	if result.Err != nil {
 		t.recordExpectedReverter(context)
 	}
