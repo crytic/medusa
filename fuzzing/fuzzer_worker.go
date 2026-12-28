@@ -523,8 +523,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		}
 	}
 
-	// If our fuzzer context is done, exit out immediately without results.
-	if utils.CheckContextDone(fw.fuzzer.ctx) {
+	// A graceful stop still drains newly claimed failures. Dropping them here
+	// would prevent every other worker from reporting the same failure.
+	if utils.CheckContextDone(fw.fuzzer.emergencyCtx) || (utils.CheckContextDone(fw.fuzzer.ctx) && len(shrinkCallSequenceRequests) == 0) {
 		return nil, nil
 	}
 
