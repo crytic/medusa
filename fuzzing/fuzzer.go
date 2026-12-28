@@ -124,6 +124,9 @@ type Fuzzer struct {
 	// deployedLibraries tracks library names to their deployed addresses from the base test chain.
 	// This is used to link contract bytecode before coverage analysis.
 	deployedLibraries map[string]common.Address
+
+	// Shared across tracers after linking the deployed libraries.
+	coverageRuntimeBytecodeResolver *coverage.RuntimeBytecodeResolver
 }
 
 // Amount of time between "total PCs hit" log messages. This message is only output when debug logging is enabled.
@@ -499,11 +502,6 @@ func (f *Fuzzer) AddCompilationTargets(compilations []compilationTypes.Compilati
 		f.baseValueSet.SeedFromSlither(slitherResults)
 	}
 
-	// Build a mapping of fully qualified library names to short names
-	libraryNameMapping := fuzzingutils.BuildLibraryNameMapping(compilations)
-	// Initialize a map to track library dependencies.
-	libraryDependencies := make(map[string][]string)
-
 	// Capture all the contract definitions, functions, and cache the source code
 	for i := 0; i < len(compilations); i++ {
 		// Add our compilation to the list and get a reference to it.
@@ -527,18 +525,6 @@ func (f *Fuzzer) AddCompilationTargets(compilations []compilationTypes.Compilati
 					continue
 				}
 
-				// Link library placeholders with their deployed addresses
-				// Resolves placeholder identifiers in the bytecode to their corresponding library names
-				fuzzingutils.ResolvePlaceholderLibraryReferences(contract.LibraryPlaceholders, libraryNameMapping)
-
-				// Initialize an empty dependency list for this contract
-				libraryDependencies[contractName] = []string{}
-
-				// Build the dependency graph by adding each library this contract depends on
-				// This information will be used later to determine the correct deployment order
-				for _, libraryName := range contract.LibraryPlaceholders {
-					libraryDependencies[contractName] = append(libraryDependencies[contractName], libraryName.(string))
-				}
 				contractDefinition := fuzzerTypes.NewContract(contractName, sourcePath, &contract, compilation)
 
 				// Sort available methods by type
@@ -572,6 +558,26 @@ func (f *Fuzzer) AddCompilationTargets(compilations []compilationTypes.Compilati
 		err = compilation.CacheSourceCode()
 		if err != nil {
 			f.logger.Warn("Failed to cache compilation source file data", err)
+		}
+	}
+
+	// AddCompilationTargets can be called more than once. Include previously registered
+	// contracts in the order so validation sees targets and libraries from every batch.
+	libraryNameMapping := fuzzingutils.BuildLibraryNameMapping(f.compilations)
+	libraryDependencies := make(map[string][]string, len(f.contractDefinitions))
+	for _, definition := range f.contractDefinitions {
+		name := definition.Name()
+		placeholders := definition.CompiledContract().LibraryPlaceholders
+		fuzzingutils.ResolvePlaceholderLibraryReferences(placeholders, libraryNameMapping)
+		libraryDependencies[name] = nil
+		for key, value := range placeholders {
+			libraryName, resolved := value.(string)
+			if !resolved {
+				// A later compilation may supply the missing library. Until then, keep
+				// this contract out of the resolvable prefix of the deployment order.
+				libraryName = "<unresolved:" + key + ">"
+			}
+			libraryDependencies[name] = append(libraryDependencies[name], libraryName)
 		}
 	}
 
@@ -699,7 +705,7 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 		genesisMappedContracts[contractName] = true
 	}
 
-	if len(fuzzer.deploymentOrder) > 0 {
+	if fuzzer.deploymentOrder != nil {
 		// Create a set of target contracts for easy lookup
 		targetContracts := make(map[string]bool)
 		targetContractBalances := make(map[string]*config.ContractBalance)
@@ -708,6 +714,19 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 			targetContracts[name] = true
 			if i < len(fuzzer.config.Fuzzing.TargetContractsBalances) {
 				targetContractBalances[name] = fuzzer.config.Fuzzing.TargetContractsBalances[i]
+			}
+		}
+
+		// The deployment order only contains compiled contracts, so a target or predeploy missing from it (e.g. a
+		// misspelled name) would otherwise be skipped without any error.
+		for _, name := range fuzzer.config.Fuzzing.TargetContracts {
+			if !genesisMappedContracts[name] && !slices.Contains(fuzzer.deploymentOrder, name) {
+				return nil, fmt.Errorf("%v was specified in the target contracts but was not found in the compilation artifacts or has unresolved dependencies", name)
+			}
+		}
+		for name := range fuzzer.config.Fuzzing.PredeployedContracts {
+			if !genesisMappedContracts[name] && !slices.Contains(fuzzer.deploymentOrder, name) {
+				return nil, fmt.Errorf("%v was specified in the predeployed contracts but was not found in the compilation artifacts or has unresolved dependencies", name)
 			}
 		}
 
@@ -811,7 +830,9 @@ func chainSetupFromCompilations(fuzzer *Fuzzer, testChain *chain.TestChain) (*ex
 
 func (f *Fuzzer) deployContract(testChain *chain.TestChain, contract *fuzzerTypes.Contract, args []any, contractBalance *big.Int, deployedContracts map[string]common.Address) (any, error) {
 	contractName := contract.Name()
-	contract.CompiledContract().LinkBytecodes(contractName, deployedContracts)
+	if err := contract.CompiledContract().TryLinkBytecodes(contractName, deployedContracts); err != nil {
+		return nil, err
+	}
 
 	// Ensure the linked bytecodes are reflected back into the compilation artifacts used later
 	// for coverage analysis and reporting. Without this, the analysis may use unlinked/hex-string
@@ -881,6 +902,28 @@ func (f *Fuzzer) deployContract(testChain *chain.TestChain, contract *fuzzerType
 	// contract by name.
 	deployedAddr := block.MessageResults[0].Receipt.ContractAddress
 	return deployedAddr, nil
+}
+
+// linkKnownContractBytecodes links every compiled definition whose library dependencies were deployed during setup.
+// Updating both the definition and its compilation copy keeps tracing and source analysis on the same bytecode.
+func (f *Fuzzer) linkKnownContractBytecodes() {
+	for _, definition := range f.contractDefinitions {
+		contract := definition.CompiledContract()
+		if len(contract.LibraryPlaceholders) == 0 {
+			continue
+		}
+
+		if err := contract.TryLinkBytecodes(definition.Name(), f.deployedLibraries); err != nil {
+			f.logger.Warn("Skipping unresolved library references during coverage analysis", err)
+			continue
+		}
+		if compilation := definition.Compilation(); compilation != nil {
+			if source, ok := compilation.SourcePathToArtifact[definition.SourcePath()]; ok && source.Contracts != nil {
+				source.Contracts[definition.Name()] = *contract
+				compilation.SourcePathToArtifact[definition.SourcePath()] = source
+			}
+		}
+	}
 }
 
 // defaultCallSequenceGeneratorConfigFunc is a NewCallSequenceGeneratorConfigFunc which creates a
@@ -1050,6 +1093,11 @@ func (f *Fuzzer) StartWithContext(parent context.Context) error {
 		return err
 	}
 	f.logger.Info("Finished setting up test chain")
+	f.linkKnownContractBytecodes()
+	f.coverageRuntimeBytecodeResolver, err = coverage.NewRuntimeBytecodeResolver(f.contractDefinitions)
+	if err != nil {
+		return fmt.Errorf("could not build immutable-aware runtime coverage resolver: %w", err)
+	}
 
 	// Create and initialize the corpus
 	f.logger.Info("Creating corpus...")
@@ -1058,7 +1106,7 @@ func (f *Fuzzer) StartWithContext(parent context.Context) error {
 		f.logger.Error("Failed to create the corpus", err)
 		return err
 	}
-	err = f.corpus.Initialize(baseTestChain, f.contractDefinitions)
+	err = f.corpus.InitializeWithRuntimeBytecodeResolver(baseTestChain, f.contractDefinitions, f.coverageRuntimeBytecodeResolver)
 	if err != nil {
 		f.logger.Error("Failed to initialize the corpus", err)
 		return err
@@ -1135,23 +1183,6 @@ func (f *Fuzzer) StartWithContext(parent context.Context) error {
 		coverageReportDir := filepath.Join("crytic-export", "coverage")
 		if f.config.Fuzzing.CorpusDirectory != "" {
 			coverageReportDir = filepath.Join(f.config.Fuzzing.CorpusDirectory, "coverage")
-		}
-
-		// Link all contracts with library dependencies before coverage analysis.
-		// This ensures that contracts deployed indirectly (e.g., via Solidity's `new` keyword)
-		// have their bytecode properly linked for coverage tracking.
-		if len(f.deployedLibraries) > 0 {
-			for i := range f.compilations {
-				for sourcePath, sourceArtifact := range f.compilations[i].SourcePathToArtifact {
-					for contractName, contract := range sourceArtifact.Contracts {
-						if len(contract.LibraryPlaceholders) > 0 {
-							contract.LinkBytecodes(contractName, f.deployedLibraries)
-							sourceArtifact.Contracts[contractName] = contract
-						}
-					}
-					f.compilations[i].SourcePathToArtifact[sourcePath] = sourceArtifact
-				}
-			}
 		}
 
 		sourceAnalysis, err := coverage.AnalyzeSourceCoverage(f.compilations, f.corpus.CoverageMaps(), f.config.Fuzzing.CoverageExclusions, f.logger)
