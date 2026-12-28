@@ -3,6 +3,7 @@ package compilation
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -65,13 +66,17 @@ func ComputeArtifactHash(compilations []types.Compilation) string {
 		return bytes.Compare(left.runtimeBytecode, right.runtimeBytecode) < 0
 	})
 
-	// Hash each contract's bytecode
-	for _, c := range contracts {
-		hasher.Write([]byte(c.name))
-		hasher.Write(c.initBytecode)
-		hasher.Write(c.runtimeBytecode)
+	writeBytes := func(value []byte) {
+		var encodedLength [8]byte
+		binary.BigEndian.PutUint64(encodedLength[:], uint64(len(value)))
+		hasher.Write(encodedLength[:])
+		hasher.Write(value)
 	}
-
+	for _, c := range contracts {
+		writeBytes([]byte(c.name))
+		writeBytes(c.initBytecode)
+		writeBytes(c.runtimeBytecode)
+	}
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 
