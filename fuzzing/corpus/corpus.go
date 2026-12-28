@@ -34,6 +34,9 @@ type Corpus struct {
 	// coverageMaps describes the total code coverage known to be achieved across all corpus call sequences.
 	coverageMaps *coverage.CoverageMaps
 
+	// runtimeBytecodeResolver is shared by corpus initialization and pruning tracers.
+	runtimeBytecodeResolver *coverage.RuntimeBytecodeResolver
+
 	// callSequenceFiles represents a corpus directory with files that should be used for mutations.
 	callSequenceFiles *corpusDirectory[calls.CallSequence]
 
@@ -181,6 +184,13 @@ func (c *Corpus) migrateLegacyCorpus() error {
 // It seeds coverage information from the post-setup chain while enqueueing all persisted sequences for execution. The fuzzer workers
 // will concurrently execute all the sequences stored in the corpus before actually starting the fuzzing campaign.
 func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions contracts.Contracts) error {
+	return c.InitializeWithRuntimeBytecodeResolver(baseTestChain, contractDefinitions, nil)
+}
+
+// InitializeWithRuntimeBytecodeResolver initializes the corpus using the same
+// resolver as the campaign workers. A nil resolver is rebuilt from the current
+// definitions on every call, even when this corpus was initialized before.
+func (c *Corpus) InitializeWithRuntimeBytecodeResolver(baseTestChain *chain.TestChain, contractDefinitions contracts.Contracts, resolver *coverage.RuntimeBytecodeResolver) error {
 	// Acquire our call sequences lock during the duration of this method.
 	c.callSequencesLock.Lock()
 	defer c.callSequencesLock.Unlock()
@@ -191,7 +201,15 @@ func (c *Corpus) Initialize(baseTestChain *chain.TestChain, contractDefinitions 
 
 	// Create a coverage tracer to track coverage across all blocks.
 	c.coverageMaps = coverage.NewCoverageMaps()
-	coverageTracer := coverage.NewCoverageTracer()
+	if resolver == nil {
+		var err error
+		resolver, err = coverage.NewRuntimeBytecodeResolver(contractDefinitions)
+		if err != nil {
+			return fmt.Errorf("could not create immutable-aware coverage resolver: %w", err)
+		}
+	}
+	c.runtimeBytecodeResolver = resolver
+	coverageTracer := coverage.NewCoverageTracerWithRuntimeBytecodeResolver(resolver)
 
 	// Create our structure and event listeners to track deployed contracts
 	deployedContracts := make(map[common.Address]*contracts.Contract, 0)
