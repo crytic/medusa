@@ -77,6 +77,19 @@ func TestUnmarshalBalances(t *testing.T) {
 	}
 }
 
+// TestFractionalWei checks that exponents do not round non-integral amounts into wei.
+func TestFractionalWei(t *testing.T) {
+	t.Parallel()
+	var balance ContractBalance
+	for _, input := range []string{`"1e-1"`, `"10.1E0"`, `"1e2147483647"`, `"1e-2147483648"`, `".+1e2"`, `".-0e3"`, `"1__0e2"`} {
+		require.Error(t, json.Unmarshal([]byte(input), &balance), input)
+	}
+	require.NoError(t, json.Unmarshal([]byte(`"1.234567890123456789e18"`), &balance))
+	require.Equal(t, "1234567890123456789", balance.String())
+	require.NoError(t, json.Unmarshal([]byte(`"1_000e18"`), &balance))
+	require.Equal(t, "1000000000000000000000", balance.String())
+}
+
 // TestMarshalBalances will test the marshalling of a ContractBalance to a string
 func TestMarshalBalances(t *testing.T) {
 	// Create the list of test cases
@@ -99,17 +112,4 @@ func TestMarshalBalances(t *testing.T) {
 			t.Errorf("Marshal(%v) = %v, want %v", tc.input, out, tc.expectedBalance)
 		}
 	}
-}
-
-// TestFractionalWei checks that exponents do not round non-integral amounts into wei.
-func TestFractionalWei(t *testing.T) {
-	t.Parallel()
-	var balance ContractBalance
-	for _, input := range []string{`"1e-1"`, `"10.1E0"`, `"1e2147483647"`, `"1e-2147483648"`, `".+1e2"`, `".-0e3"`, `"1__0e2"`} {
-		require.Error(t, json.Unmarshal([]byte(input), &balance), input)
-	}
-	require.NoError(t, json.Unmarshal([]byte(`"1.234567890123456789e18"`), &balance))
-	require.Equal(t, "1234567890123456789", balance.String())
-	require.NoError(t, json.Unmarshal([]byte(`"1_000e18"`), &balance))
-	require.Equal(t, "1000000000000000000000", balance.String())
 }
