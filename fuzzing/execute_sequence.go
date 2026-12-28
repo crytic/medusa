@@ -9,6 +9,7 @@ import (
 	"github.com/crytic/medusa/chain"
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/config"
+	"github.com/crytic/medusa/fuzzing/contracts"
 	"github.com/crytic/medusa/fuzzing/coverage"
 	"github.com/crytic/medusa/fuzzing/executiontracer"
 	"github.com/crytic/medusa/fuzzing/report"
@@ -24,8 +25,20 @@ type SequenceResult struct {
 	// the preview do not update the corpus. All entries are false if coverage is disabled.
 	NewCoverage []bool `json:"newCoverage"`
 
+	// FailedTests lists each registered assertion test at the first call which fails it.
+	FailedTests []SequenceTestFailure `json:"failedTests"`
+
 	// AddedToCorpus reports whether AddSequence submitted a new entry. Previews and duplicates return false.
 	AddedToCorpus bool `json:"addedToCorpus"`
+}
+
+// SequenceTestFailure identifies a test from the campaign report. AfterCall is
+// one-based. The corresponding call trace describes the assertion failure.
+type SequenceTestFailure struct {
+	ID        string          `json:"id"`
+	Type      report.TestType `json:"type"`
+	Name      string          `json:"name"`
+	AfterCall int             `json:"afterCall"`
 }
 
 // ExecuteSequence runs calls on a private clone of the current starting state. It leaves
@@ -93,7 +106,14 @@ func (s *sequenceSession) execute(f *Fuzzer, inputs []CallInput) (*SequenceResul
 	}
 	tracer := executiontracer.NewExecutionTracer(f.contractDefinitions, clone, config.VeryVeryVerbose)
 	defer tracer.Close()
-	result := &SequenceResult{NewCoverage: make([]bool, len(inputs))}
+	result := &SequenceResult{NewCoverage: make([]bool, len(inputs)), FailedTests: []SequenceTestFailure{}}
+	assertions := make(map[contracts.ContractMethodID]*AssertionTestCase)
+	for _, test := range f.TestCases() {
+		if assertion, ok := test.(*AssertionTestCase); ok {
+			id := contracts.GetContractMethodID(assertion.targetContract, &assertion.targetMethod)
+			assertions[id] = assertion
+		}
+	}
 	fetch := func(i int) (*calls.CallSequenceElement, error) {
 		if f.ctx.Err() != nil {
 			return nil, ErrNoCampaignRunning
@@ -116,6 +136,14 @@ func (s *sequenceSession) execute(f *Fuzzer, inputs []CallInput) (*SequenceResul
 		}
 		last.ExecutionTrace = tracer.GetTrace(message.Receipt.TxHash)
 		result.NewCoverage[i] = f.corpus.CoverageMaps().HasNewCoverage(coverage.GetCoverageTracerResults(message))
+
+		id := contracts.GetContractMethodID(last.Contract, last.Call.DataAbiValues.Method)
+		if test := assertions[id]; test != nil && callFailedAssertion(last, f.config.Fuzzing.Testing.AssertionTesting.PanicCodeConfig) {
+			result.FailedTests = append(result.FailedTests, SequenceTestFailure{
+				ID: test.ID(), Type: report.TestTypeAssertion, Name: test.Name(), AfterCall: i + 1,
+			})
+			delete(assertions, id)
+		}
 		return false, nil
 	}
 	executed, err := calls.ExecuteCallSequenceIteratively(clone, fetch, after, tracer.NativeTracer())
