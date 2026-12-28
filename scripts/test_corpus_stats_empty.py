@@ -13,3 +13,8 @@ class EmptyCorpusTest(unittest.TestCase):
             corpus_stats.main(directory)
         self.assertIn("Average Length of Transactions List: 0", output.getvalue())
         self.assertIn("Number of Unique Methods: 0", output.getvalue())
+
+    def test_missing_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(NotADirectoryError):
+                corpus_stats.main(directory + "/missing")

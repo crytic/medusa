@@ -26,6 +26,8 @@ def analyze_transactions(transactions, method_counter):
 
 
 def main(subdirectory):
+    if not os.path.isdir(subdirectory):
+        raise NotADirectoryError(subdirectory)
     transaction_seqs = load_json_files_from_subdirectory(subdirectory)
 
     method_counter = Counter()
