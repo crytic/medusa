@@ -1196,8 +1196,10 @@ func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
 	f.sessionLock.Unlock()
 	defer func() {
 		f.sessionLock.Lock()
+		session := f.session
 		f.session = nil
 		f.sessionLock.Unlock()
+		session.active.Wait()
 	}()
 
 	// Log the start of our fuzzing campaign.
