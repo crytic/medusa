@@ -51,6 +51,7 @@
   - [store](./cheatcodes/store.md)
   - [load](./cheatcodes/load.md)
   - [etch](./cheatcodes/etch.md)
+  - [getCode](./cheatcodes/get_code.md)
   - [label](./cheatcodes/label.md)
   - [deal](./cheatcodes/deal.md)
   - [snapshot](./cheatcodes/snapshot.md)
