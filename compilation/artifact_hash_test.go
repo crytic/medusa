@@ -206,3 +206,30 @@ func createTestCompilationsWithDifferentBytecode() []types.Compilation {
 		},
 	}
 }
+
+func TestComputeArtifactHash_PathAndCompilationOrderIndependent(t *testing.T) {
+	t.Parallel()
+
+	first := types.Compilation{SourcePathToArtifact: map[string]types.SourceArtifact{
+		"/tmp/project/Alpha.sol": {Contracts: map[string]types.CompiledContract{
+			"Alpha": {InitBytecode: []byte{0x01}, RuntimeBytecode: []byte{0x02}},
+		}},
+	}}
+	second := types.Compilation{SourcePathToArtifact: map[string]types.SourceArtifact{
+		"C:\\project\\Beta.sol": {Contracts: map[string]types.CompiledContract{
+			"Alpha": {InitBytecode: []byte{0x03}, RuntimeBytecode: []byte{0x04}},
+		}},
+	}}
+	movedFirst := types.Compilation{SourcePathToArtifact: map[string]types.SourceArtifact{
+		"D:\\moved\\Alpha.sol": first.SourcePathToArtifact["/tmp/project/Alpha.sol"],
+	}}
+	movedSecond := types.Compilation{SourcePathToArtifact: map[string]types.SourceArtifact{
+		"/opt/moved/Beta.sol": second.SourcePathToArtifact["C:\\project\\Beta.sol"],
+	}}
+
+	require.Equal(
+		t,
+		ComputeArtifactHash([]types.Compilation{first, second}),
+		ComputeArtifactHash([]types.Compilation{movedSecond, movedFirst}),
+	)
+}
