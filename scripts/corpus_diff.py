@@ -57,7 +57,7 @@ def main(subdirectory1, subdirectory2):
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        print("Usage: python3 unique.py <corpus1> <corpus2>")
+        print("Usage: python3 corpus_diff.py <corpus1> <corpus2>")
         print("Compares the unique methods in the two given corpora.")
         sys.exit(1)
     main(sys.argv[1], sys.argv[2])
