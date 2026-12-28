@@ -131,8 +131,8 @@ type CallSequenceElement struct {
 	Call *CallMessage `json:"call"`
 
 	// BlockNumberDelay is the requested advance from the last transaction. With both delays zero, the call can
-	// share the pending block if it has space. Either positive delay starts a new block, advancing both counters
-	// by at least one. The block number advance is capped at the timestamp advance.
+	// share the pending block if it has space. Either positive delay advances both counters by at least one,
+	// even when reusing the pending block. The block number advance is capped at the timestamp advance.
 	BlockNumberDelay uint64 `json:"blockNumberDelay"`
 
 	// BlockTimestampDelay is the requested timestamp advance in seconds from the last transaction.
