@@ -1,6 +1,7 @@
 package compilation
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,7 +29,7 @@ type ArtifactHashCache struct {
 
 // ComputeArtifactHash computes a SHA-256 hash of all compiled contract bytecode
 // from the provided compilations. The hash is computed deterministically by sorting
-// contract names before hashing.
+// contract names and bytecode before hashing.
 func ComputeArtifactHash(compilations []types.Compilation) string {
 	hasher := sha256.New()
 
@@ -52,9 +53,16 @@ func ComputeArtifactHash(compilations []types.Compilation) string {
 		}
 	}
 
-	// Sort by contract name for deterministic hashing
+	// Use bytecode to break name ties without depending on project paths.
 	sort.Slice(contracts, func(i, j int) bool {
-		return contracts[i].name < contracts[j].name
+		left, right := contracts[i], contracts[j]
+		if left.name != right.name {
+			return left.name < right.name
+		}
+		if comparison := bytes.Compare(left.initBytecode, right.initBytecode); comparison != 0 {
+			return comparison < 0
+		}
+		return bytes.Compare(left.runtimeBytecode, right.runtimeBytecode) < 0
 	})
 
 	// Hash each contract's bytecode
