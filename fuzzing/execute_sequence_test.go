@@ -110,6 +110,10 @@ func TestSequenceInputs(t *testing.T) {
 	session := new(sequenceSession)
 	_, err := session.normalizeArgument(&abi.Type{T: abi.StringTy}, "a\xffb")
 	require.ErrorContains(t, err, "UTF-8")
+	var decoded CallInput
+	require.ErrorContains(t, json.Unmarshal([]byte("{\"arguments\":[\"a\xffb\"]}"), &decoded), "UTF-8")
+	require.NoError(t, json.Unmarshal([]byte(`{"arguments":["a\ufffdb"]}`), &decoded))
+	require.Equal(t, []any{"a\ufffdb"}, decoded.Arguments)
 	for _, text := range []string{"1.000000000000000001", "1e-400", "9007199254740990.75", "18446744073709551617"} {
 		var input CallInput
 		require.NoError(t, json.Unmarshal([]byte(`{"arguments":[`+text+`]}`), &input))

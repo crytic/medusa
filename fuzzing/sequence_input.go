@@ -52,6 +52,11 @@ type CallInput struct {
 // UnmarshalJSON preserves the exact spelling of integer arguments, including those
 // nested in arrays or structs. Decoding through float64 could silently round a fraction.
 func (input *CallInput) UnmarshalJSON(data []byte) error {
+	// encoding/json would replace malformed bytes before normalizeArgument
+	// could detect them, silently changing the calldata being previewed.
+	if !utf8.Valid(data) {
+		return errors.New("call input must be valid UTF-8")
+	}
 	type plain CallInput
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
