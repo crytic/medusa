@@ -56,16 +56,19 @@ A rudimentary description of the objects/providers and their roles are explained
 When using `medusa` over command-line, it operates a project config similarly (see [docs](../project_configuration/overview.md)). Similarly, interfacing with a `Fuzzer` requires a `ProjectConfig` object. After importing `medusa` into your Go project, you can create one like this:
 
 ```go
-// Initialize a default project config with using crytic-compile as a compilation platform, and set the target it should compile.
-projectConfig := config.GetDefaultProjectConfig("crytic-compile")
-err := projectConfig.Compilation.SetTarget("contract.sol")
+// Configure crytic-compile to compile contract.sol.
+projectConfig, err := config.GetDefaultProjectConfig("crytic-compile")
+if err != nil {
+    return err
+}
+err = projectConfig.Compilation.SetTarget("contract.sol")
 if err != nil {
     return err
 }
 
 // You can edit any of the values as you please.
 projectConfig.Fuzzing.Workers = 20
-projectConfig.Fuzzing.DeploymentOrder = []string{"TestContract1", "TestContract2"}
+projectConfig.Fuzzing.TargetContracts = []string{"TestContract1", "TestContract2"}
 ```
 
 You may also instantiate the whole config in-line with all the fields you'd like, setting the underlying platform config yourself.
