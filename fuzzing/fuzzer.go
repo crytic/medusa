@@ -1053,6 +1053,12 @@ func (f *Fuzzer) spawnWorkersLoop(baseTestChain *chain.TestChain) error {
 // is encountered or the fuzzing operation has completed. Its execution can be cancelled using the Stop method.
 // Returns an error if one is encountered.
 func (f *Fuzzer) Start() error {
+	return f.StartWithContext(context.Background())
+}
+
+// StartWithContext runs a campaign like Start. Cancelling parent interrupts
+// chain setup, workers and pending shrink operations, like calling Terminate.
+func (f *Fuzzer) StartWithContext(parent context.Context) error {
 	// Define our variable to catch errors
 	var err error
 
@@ -1060,13 +1066,15 @@ func (f *Fuzzer) Start() error {
 	f.randomProvider = rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	// Create our main and emergency running context (allows us to cancel across threads)
-	f.ctx, f.ctxCancelFunc = context.WithCancel(context.Background())
-	f.emergencyCtx, f.emergencyCtxCancelFunc = context.WithCancel(context.Background())
+	f.emergencyCtx, f.emergencyCtxCancelFunc = context.WithCancel(parent)
+	defer f.emergencyCtxCancelFunc()
 
 	// If we set a timeout, create the timeout context now, as we're about to begin fuzzing.
 	if f.config.Fuzzing.Timeout > 0 {
 		f.logger.Info("Running with a timeout of ", colors.Bold, f.config.Fuzzing.Timeout, " seconds")
-		f.ctx, f.ctxCancelFunc = context.WithTimeout(f.ctx, time.Duration(f.config.Fuzzing.Timeout)*time.Second)
+		f.ctx, f.ctxCancelFunc = context.WithTimeout(parent, time.Duration(f.config.Fuzzing.Timeout)*time.Second)
+	} else {
+		f.ctx, f.ctxCancelFunc = context.WithCancel(parent)
 	}
 
 	// Cancel background tasks even if startup fails before workers run.
