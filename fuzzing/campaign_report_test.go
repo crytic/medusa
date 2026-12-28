@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crytic/medusa/compilation/types"
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/config"
+	"github.com/crytic/medusa/fuzzing/corpus"
 	"github.com/crytic/medusa/fuzzing/report"
 	"github.com/crytic/medusa/logging"
 	"github.com/stretchr/testify/require"
@@ -167,4 +169,24 @@ func TestCampaignReportCustomTest(t *testing.T) {
 	require.Len(t, r.Tests, 1)
 	require.Equal(t, report.TestTypeCustom, r.Tests[0].Type)
 	require.Equal(t, "1", r.Tests[0].Message)
+}
+
+func TestCampaignReportWithoutAST(t *testing.T) {
+	cfg, err := config.GetDefaultProjectConfig("")
+	require.NoError(t, err)
+	f, err := NewFuzzer(*cfg)
+	require.NoError(t, err)
+	f.beginCampaign()
+	f.corpus, err = corpus.NewCorpus("")
+	require.NoError(t, err)
+	target := types.NewCompilation()
+	target.SourcePathToArtifact["example.sol"] = types.SourceArtifact{}
+	target.SourceCode["example.sol"] = []byte("contract Example {}")
+	f.compilations = []types.Compilation{*target}
+	r, err := f.Report()
+	require.NoError(t, err)
+	require.NotNil(t, r.Coverage)
+	require.Len(t, r.Coverage.Files, 1)
+	require.Equal(t, "example.sol", r.Coverage.Files[0].Path)
+	require.Empty(t, r.Coverage.Files[0].Functions)
 }

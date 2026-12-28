@@ -281,9 +281,12 @@ func AnalyzeSourceCoverage(compilations []types.Compilation, coverageMaps *Cover
 			if err != nil {
 				return nil, fmt.Errorf("could not encode AST from sources: %v", err)
 			}
-			err = json.Unmarshal(b, &ast)
-			if err != nil {
-				return nil, fmt.Errorf("could not parse AST from sources: %v", err)
+			// Crytic Compile may include contract bytecode and cached text without a source AST.
+			// The campaign can still report line coverage, with no named functions for this file.
+			if !bytes.Equal(b, []byte("null")) {
+				if err := json.Unmarshal(b, &ast); err != nil {
+					return nil, fmt.Errorf("could not parse AST from sources: %v", err)
+				}
 			}
 
 			for _, node := range ast.Nodes {
