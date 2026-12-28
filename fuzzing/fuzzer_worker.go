@@ -344,6 +344,11 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		return nil, err
 	}
 
+	// Account for disabled entries as well as successful replays.
+	if !isNewSequence {
+		defer fw.fuzzer.finishCorpusReplay()
+	}
+
 	// Define our shrink requests we'll collect during execution.
 	shrinkCallSequenceRequests := make([]ShrinkCallSequenceRequest, 0)
 
@@ -438,9 +443,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		}
 	}
 
-	// We don't want to save shrink results from corpus sequences since we already did.
-	if !isNewSequence {
-		for i := 0; i < len(fw.shrinkCallSequenceRequests); i++ {
+	// Only a replay from test_results already has a failure on disk.
+	if fw.sequenceGenerator.replayingTestResult {
+		for i := range shrinkCallSequenceRequests {
 			shrinkCallSequenceRequests[i].RecordResultInCorpus = false
 		}
 	}
