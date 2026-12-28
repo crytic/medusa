@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crytic/medusa-geth/crypto"
@@ -80,6 +81,9 @@ type Fuzzer struct {
 
 	// workers represents the work threads created by this Fuzzer when Start invokes a fuzz operation.
 	workers []*FuzzerWorker
+	// replayProgress tracks the initial corpus independently of entries added by workers.
+	replayProgress corpusReplayProgress
+
 	// metrics represents the metrics for the fuzzing campaign.
 	metrics *FuzzerMetrics
 	// corpus stores a list of transaction sequences that can be used for coverage-guided fuzzing
@@ -1121,8 +1125,7 @@ func (f *Fuzzer) Start() error {
 	if totalCallSequences, testResults := f.corpus.CallSequenceEntryCount(); totalCallSequences > 0 || testResults > 0 {
 		f.logger.Info("Initializing corpus...")
 
-		// Monitor corpus initialization
-		go f.monitorCorpusInitialization()
+		f.replayProgress.start(totalCallSequences, testResults)
 	}
 
 	// Start the corpus pruner.
@@ -1270,43 +1273,33 @@ func (f *Fuzzer) Terminate() {
 	}
 }
 
-// monitorCorpusInitialization monitors the corpus initialization process and logs the corpus health when it is complete.
-// This goroutine is short-lived and exits when the corpus is initialized.
-func (f *Fuzzer) monitorCorpusInitialization() {
-	// There is nothing to do if there are no corpus elements or unexecuted call sequences
-	totalSequences, totalTestResults := f.corpus.CallSequenceEntryCount()
-	if !f.corpus.InitializingCorpus() || totalSequences == 0 || totalTestResults == 0 {
+// corpusReplayProgress counts completed replays. A worker removing an item
+// from the queue has not yet established whether that item is valid.
+type corpusReplayProgress struct {
+	total     int64
+	remaining atomic.Int64
+	started   time.Time
+}
+
+func (p *corpusReplayProgress) start(sequences, results int) {
+	p.total = int64(sequences) + int64(results)
+	p.started = time.Now()
+	p.remaining.Store(p.total)
+}
+
+func (f *Fuzzer) finishCorpusReplay() {
+	p := &f.replayProgress
+	if p.remaining.Add(-1) != 0 || utils.CheckContextDone(f.ctx) {
 		return
 	}
-
-	// Capture an approximate start time
-	startTime := time.Now()
-	for !utils.CheckContextDone(f.ctx) && !utils.CheckContextDone(f.emergencyCtx) {
-		// Go to sleep if corpus is still initializing
-		if f.corpus.InitializingCorpus() {
-			time.Sleep(200 * time.Millisecond)
-			continue
-		}
-
-		// Calculate the necessary variables for corpus health
-		totalSequences, totalTestResults := f.corpus.CallSequenceEntryCount()
-		totalCorpusEntries := totalSequences + totalTestResults
-		validSequences := f.corpus.ValidCallSequences()
-		invalidSequences := int(totalSequences - int(validSequences))
-
-		// Log how much time it took to initialize the corpus
-		f.logger.Info("Finished running call sequences in the corpus in ", time.Since(startTime).Round(time.Second))
-
-		// Log the overall corpus health
-		f.logger.Info(
-			colors.Bold, "corpus: ", colors.Reset,
-			"health: ", colors.Bold, int(float32(validSequences)/float32(totalCorpusEntries)*100), "%", colors.Reset, ", ",
-			"sequences: ", colors.Bold, totalCorpusEntries, " (", validSequences, " valid, ", invalidSequences, " invalid)", colors.Reset,
-		)
-
-		// Now we can exit the goroutine
-		break
-	}
+	valid := f.corpus.ValidCallSequences()
+	invalid := p.total - int64(valid)
+	f.logger.Info("Finished running call sequences in the corpus in ", time.Since(p.started).Round(time.Second))
+	f.logger.Info(
+		colors.Bold, "corpus: ", colors.Reset,
+		"health: ", colors.Bold, int64(valid)*100/p.total, "%", colors.Reset, ", ",
+		"sequences: ", colors.Bold, p.total, " (", valid, " valid, ", invalid, " invalid)", colors.Reset,
+	)
 }
 
 // printMetricsLoop prints metrics to the console in a loop until ctx signals a stopped operation.
