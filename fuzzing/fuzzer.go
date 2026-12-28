@@ -104,6 +104,12 @@ type Fuzzer struct {
 	testCases []TestCase
 	// testCasesLock provides thread-synchronization to avoid race conditions when accessing or updating test cases.
 	testCasesLock sync.Mutex
+
+	// campaignRun prevents overlapping campaigns on the same fuzzer.
+	campaignRun sync.Mutex
+	// campaignLock protects the campaign lifecycle and publication of initialized metrics and corpus.
+	campaignLock sync.RWMutex
+	campaign     campaignState
 	// testCasesFinished describes test cases already reported as having been finalized.
 	testCasesFinished map[string]TestCase
 
@@ -417,49 +423,39 @@ func (f *Fuzzer) isLibrary(name string) bool {
 	return false
 }
 
-// TestCases exposes the underlying tests run during the fuzzing campaign.
+// TestCases returns a copy of the current list of registered tests.
 func (f *Fuzzer) TestCases() []TestCase {
-	return f.testCases
+	f.testCasesLock.Lock()
+	defer f.testCasesLock.Unlock()
+	return slices.Clone(f.testCases)
 }
 
 // TestCasesWithStatus exposes the underlying tests with the provided status.
 func (f *Fuzzer) TestCasesWithStatus(status TestCaseStatus) []TestCase {
-	// Acquire a thread lock to avoid race conditions
-	f.testCasesLock.Lock()
-	defer f.testCasesLock.Unlock()
-
-	// Collect all test cases with matching statuses.
-	return utils.SliceWhere(f.testCases, func(t TestCase) bool {
+	return utils.SliceWhere(f.TestCases(), func(t TestCase) bool {
 		return t.Status() == status
 	})
 }
 
 // RegisterTestCase registers a new TestCase with the Fuzzer.
 func (f *Fuzzer) RegisterTestCase(testCase TestCase) {
-	// Acquire a thread lock to avoid race conditions
-	f.testCasesLock.Lock()
-	defer f.testCasesLock.Unlock()
-
-	// Display what is being tested
+	// A custom test can inspect the registered tests while composing its message.
 	f.logger.Info(testCase.LogMessage().Elements()...)
-
-	// Append our test case to our list
+	f.testCasesLock.Lock()
 	f.testCases = append(f.testCases, testCase)
+	f.testCasesLock.Unlock()
 }
 
 // ReportTestCaseFinished is used to report a TestCase status as finalized to the Fuzzer.
 func (f *Fuzzer) ReportTestCaseFinished(testCase TestCase) {
-	// Acquire a thread lock to avoid race conditions
+	id := testCase.ID()
 	f.testCasesLock.Lock()
-	defer f.testCasesLock.Unlock()
-
-	// If we already reported this test case as finished, stop
-	if _, alreadyExists := f.testCasesFinished[testCase.ID()]; alreadyExists {
+	if _, alreadyExists := f.testCasesFinished[id]; alreadyExists {
+		f.testCasesLock.Unlock()
 		return
 	}
-
-	// Otherwise now mark the test case as finished.
-	f.testCasesFinished[testCase.ID()] = testCase
+	f.testCasesFinished[id] = testCase
+	f.testCasesLock.Unlock()
 
 	// We only log here if we're not configured to stop on the first test failure. This is because the fuzzer prints
 	// results on exit, so we avoid duplicate messages.
@@ -1071,9 +1067,21 @@ func (f *Fuzzer) Start() error {
 
 // StartWithContext runs a campaign like Start. Cancelling parent interrupts
 // chain setup, workers and pending shrink operations, like calling Terminate.
-func (f *Fuzzer) StartWithContext(parent context.Context) error {
-	// Define our variable to catch errors
-	var err error
+func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
+	if !f.campaignRun.TryLock() {
+		return errors.New("a fuzzing campaign is already running")
+	}
+	defer f.campaignRun.Unlock()
+	f.beginCampaign()
+	defer func() {
+		// A panicking hook never returns an error to Start. Record an abnormal exit
+		// without publishing a successful result or swallowing the original panic.
+		if recovered := recover(); recovered != nil {
+			f.endCampaign(errors.New("fuzzing campaign panicked"))
+			panic(recovered)
+		}
+		f.endCampaign(err)
+	}()
 
 	// While we're fuzzing, we'll want to have an initialized random provider.
 	f.randomProvider = rand.New(rand.NewSource(time.Now().UnixNano()))
@@ -1097,13 +1105,9 @@ func (f *Fuzzer) StartWithContext(parent context.Context) error {
 	f.revertReporter.Start(f.ctx)
 
 	// Initialize our metrics and valueGenerator.
+	f.campaignLock.Lock()
 	f.metrics = newFuzzerMetrics(f.config.Fuzzing.Workers, f.revertReporter.RevertMetricsCh)
-
-	// Initialize our test cases and providers
-	f.testCasesLock.Lock()
-	f.testCases = make([]TestCase, 0)
-	f.testCasesFinished = make(map[string]TestCase)
-	f.testCasesLock.Unlock()
+	f.campaignLock.Unlock()
 
 	// Create our test chain
 	baseTestChain, err := f.createTestChain()
@@ -1132,16 +1136,20 @@ func (f *Fuzzer) StartWithContext(parent context.Context) error {
 
 	// Create and initialize the corpus
 	f.logger.Info("Creating corpus...")
-	f.corpus, err = corpus.NewCorpus(f.config.Fuzzing.CorpusDirectory)
+	campaignCorpus, err := corpus.NewCorpus(f.config.Fuzzing.CorpusDirectory)
 	if err != nil {
 		f.logger.Error("Failed to create the corpus", err)
 		return err
 	}
-	err = f.corpus.InitializeWithRuntimeBytecodeResolver(baseTestChain, f.contractDefinitions, f.coverageRuntimeBytecodeResolver)
+	err = campaignCorpus.InitializeWithRuntimeBytecodeResolver(baseTestChain, f.contractDefinitions, f.coverageRuntimeBytecodeResolver)
 	if err != nil {
 		f.logger.Error("Failed to initialize the corpus", err)
 		return err
 	}
+
+	f.campaignLock.Lock()
+	f.corpus = campaignCorpus
+	f.campaignLock.Unlock()
 
 	// Log that we will initialize corpus if there are any call sequences or test results
 	if totalCallSequences, testResults := f.corpus.CallSequenceEntryCount(); totalCallSequences > 0 || testResults > 0 {
@@ -1161,7 +1169,13 @@ func (f *Fuzzer) StartWithContext(parent context.Context) error {
 	f.logger.Info("Fuzzing with ", colors.Bold, f.config.Fuzzing.Workers, colors.Reset, " workers")
 
 	// Start our printing loop now that we're about to begin fuzzing.
-	go f.printMetricsLoop()
+	// A later campaign must not replace metrics while the previous loop is still reading them.
+	var printing sync.WaitGroup
+	printing.Go(f.printMetricsLoop)
+	defer func() {
+		f.Stop()
+		printing.Wait()
+	}()
 
 	// Publish a fuzzer starting event.
 	err = f.Events.FuzzerStarting.Publish(FuzzerStartingEvent{Fuzzer: f})
@@ -1171,7 +1185,7 @@ func (f *Fuzzer) StartWithContext(parent context.Context) error {
 	}
 
 	// If StopOnNoTests is true and there are no test cases, then throw an error
-	if f.config.Fuzzing.Testing.StopOnNoTests && len(f.testCases) == 0 {
+	if f.config.Fuzzing.Testing.StopOnNoTests && len(f.TestCases()) == 0 {
 		err = fmt.Errorf("no assertion, property, optimization, or custom tests were found to fuzz")
 		if !f.config.Fuzzing.Testing.TestViewMethods {
 			err = fmt.Errorf("no assertion, property, optimization, or custom tests were found to fuzz and testing view methods is disabled")
@@ -1400,7 +1414,11 @@ func (f *Fuzzer) printMetricsLoop() {
 		}
 
 		// Sleep some time between print iterations
-		time.Sleep(time.Second * 3)
+		select {
+		case <-f.ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
 	}
 }
 
@@ -1415,16 +1433,17 @@ func (f *Fuzzer) printExitingResults() {
 	}
 
 	// Sort the test cases by status and then ID.
-	sort.Slice(f.testCases, func(i int, j int) bool {
+	testCases := f.TestCases()
+	sort.Slice(testCases, func(i int, j int) bool {
 		// Sort by order first
-		iStatusOrder := testCaseDisplayOrder[f.testCases[i].Status()]
-		jStatusOrder := testCaseDisplayOrder[f.testCases[j].Status()]
+		iStatusOrder := testCaseDisplayOrder[testCases[i].Status()]
+		jStatusOrder := testCaseDisplayOrder[testCases[j].Status()]
 		if iStatusOrder != jStatusOrder {
 			return iStatusOrder < jStatusOrder
 		}
 
 		// Then we sort by ID.
-		return strings.Compare(f.testCases[i].ID(), f.testCases[j].ID()) <= 0
+		return strings.Compare(testCases[i].ID(), testCases[j].ID()) <= 0
 	})
 
 	// Define variables to track our final test count.
@@ -1435,7 +1454,7 @@ func (f *Fuzzer) printExitingResults() {
 
 	// Print the results of each individual test case.
 	f.logger.Info("Fuzzer stopped, test results follow below ...")
-	for _, testCase := range f.testCases {
+	for _, testCase := range testCases {
 		f.logger.Info(testCase.LogMessage().ColorString())
 
 		// Tally our pass/fail count.
