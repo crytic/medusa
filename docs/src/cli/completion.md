@@ -6,7 +6,9 @@ The following shells are supported:
 
 1. `bash`
 2. `zsh`
-3. `Powershell`
+3. `powershell`
+
+Shell names are case-sensitive. Run `medusa completion powershell` to generate a PowerShell script.
 
 To understand how to run the autocompletion script for a given shell, run the following command:
 
