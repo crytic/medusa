@@ -48,8 +48,8 @@ github.com/coreos/go-systemd/v22 v22.5.0/go.mod h1:Y58oyj3AT4RCenI/lSvhwexgC+NSV
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/crate-crypto/go-eth-kzg v1.5.0 h1:FYRiJMJG2iv+2Dy3fi14SVGjcPteZ5HAAUe4YWlJygc=
 github.com/crate-crypto/go-eth-kzg v1.5.0/go.mod h1:J9/u5sWfznSObptgfa92Jq8rTswn6ahQWEuiLHOjCUI=
-github.com/crytic/medusa-geth v0.0.0-20261227001406-cb0e90e9cc8e h1:TiQw2xE9zDFqGGqKQJnbto0dHBohhGRcYJtYbq9NnrU=
-github.com/crytic/medusa-geth v0.0.0-20261227001406-cb0e90e9cc8e/go.mod h1:zUKsRUE/RHzQPvvDwlbhA9dLoinoWwDxq/yHqjmYDAU=
+github.com/crytic/medusa-geth v0.0.0-20261228040248-d4ef1d333e4b h1:gNim6E4+9tg3l2N/FEA3cllpiuV11CboRC4xnraYsjk=
+github.com/crytic/medusa-geth v0.0.0-20261228040248-d4ef1d333e4b/go.mod h1:zUKsRUE/RHzQPvvDwlbhA9dLoinoWwDxq/yHqjmYDAU=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/deckarep/golang-set/v2 v2.8.0 h1:swm0rlPCmdWn9mESxKOjWk8hXSqoxOp+ZlfuyaAdFlQ=
