@@ -447,9 +447,7 @@ func (p *ProjectConfig) Validate() error {
 
 	// Log warning if max block delay is zero
 	if p.Fuzzing.MaxBlockNumberDelay == 0 {
-		logger.Warn("The maximum block number delay is set to zero. Please be aware that transactions will " +
-			"always be fit in the same block until the block gas limit is reached and that the block number will always " +
-			"increment by one.")
+		logger.Warn("The maximum block number delay is set to zero. A positive timestamp delay still advances the block number by one.")
 	}
 
 	// Log warning if max timestamp delay is zero
