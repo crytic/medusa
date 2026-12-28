@@ -230,7 +230,9 @@ jobs:
 
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
         with:
-          node-version: 18.15
+          node-version: 22
+          cache: npm
+          cache-dependency-path: compilation/platforms/testdata/hardhat/basic_project/package-lock.json
 
       - name: Install dependencies (parallel)
         run: |
@@ -242,12 +244,10 @@ jobs:
           uv tool install slither-analyzer &
           UV_PID3=$!
 
-          # Install Node deps in parallel
-          npm install hardhat &
-          NPM_PID=$!
-
-          # Wait for all
-          wait $UV_PID1 $UV_PID2 $UV_PID3 $NPM_PID
+          # Check all three background jobs.
+          wait "$UV_PID1"
+          wait "$UV_PID2"
+          wait "$UV_PID3"
 
       - name: Cache solc
         uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
