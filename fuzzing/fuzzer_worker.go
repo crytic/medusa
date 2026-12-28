@@ -344,6 +344,11 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		return nil, err
 	}
 
+	// Account for disabled entries as well as successful replays.
+	if !isNewSequence {
+		defer fw.fuzzer.finishCorpusReplay()
+	}
+
 	// Define our shrink requests we'll collect during execution.
 	shrinkCallSequenceRequests := make([]ShrinkCallSequenceRequest, 0)
 
