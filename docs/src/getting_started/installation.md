@@ -25,7 +25,15 @@ Run the following command to install the latest version of `medusa`:
 go install github.com/crytic/medusa@latest
 ```
 
-This will download, compile, and install the `medusa` binary to your `$GOPATH/bin` directory. Make sure this directory is in your `PATH` environment variable.
+Go installs `medusa` in the directory shown by `go env GOBIN`. If that value is empty, Go uses the `bin`
+directory under the first path in `go env GOPATH`. Add the installation directory to your `PATH`.
+
+In a POSIX shell, check which binary will run and verify its version.
+
+```shell
+command -v medusa
+medusa --version
+```
 
 ## Installing with Homebrew
 
