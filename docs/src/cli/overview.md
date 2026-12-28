@@ -9,3 +9,16 @@ The CLI supports four main commands with each command having a variety of flags:
 - [`medusa fuzz`](./fuzz.md)
 - [`medusa corpus clean`](./corpus.md)
 - [`medusa completion`](./completion.md)
+
+## Exit codes
+
+Use the process exit code to decide how a CI job should handle the result.
+
+| Code | Meaning                                                                 |
+| ---- | ----------------------------------------------------------------------- |
+| `0`  | The command completed without reporting an error or a failed test.      |
+| `1`  | A general error occurred, such as an invalid argument.                  |
+| `6`  | Medusa already logged an error while preparing or running the campaign. |
+| `7`  | At least one fuzz test failed.                                          |
+
+A zero exit code does not guarantee that every test ran. For example, a campaign can reach its time limit first.
