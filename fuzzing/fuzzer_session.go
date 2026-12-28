@@ -16,6 +16,8 @@ var ErrNoCampaignRunning = errors.New("no fuzzing campaign is running")
 
 // sequenceSession holds the read-only starting state shared by the campaign's workers.
 type sequenceSession struct {
+	// testsReady is set after built-in test registration, under sessionLock.
+	testsReady bool
 	// active counts previews using the campaign's starting state outside sessionLock.
 	active            sync.WaitGroup
 	base              *chain.TestChain
@@ -29,6 +31,9 @@ type sequenceSession struct {
 func (f *Fuzzer) acquireSession() (*sequenceSession, error) {
 	f.sessionLock.Lock()
 	defer f.sessionLock.Unlock()
+	if f.session == nil || !f.session.testsReady {
+		return nil, ErrNoCampaignRunning
+	}
 	s, err := f.currentSessionLocked()
 	if err != nil {
 		return nil, err

@@ -296,6 +296,16 @@ func NewFuzzer(config config.ProjectConfig) (*Fuzzer, error) {
 	if fuzzer.config.Fuzzing.Testing.OptimizationTesting.Enabled {
 		attachOptimizationTestCaseProvider(fuzzer)
 	}
+	// Built-in providers subscribe above and populate the test list during startup.
+	// Finish registration before previews can inspect tests, including from user subscribers.
+	fuzzer.Events.FuzzerStarting.Subscribe(func(FuzzerStartingEvent) error {
+		fuzzer.sessionLock.Lock()
+		defer fuzzer.sessionLock.Unlock()
+		if fuzzer.session != nil {
+			fuzzer.session.testsReady = true
+		}
+		return nil
+	})
 	return fuzzer, nil
 }
 
