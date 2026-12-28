@@ -113,7 +113,7 @@ for i < len(sequence) {
 
     # If coverage increased, add sequence[:i+1] to the corpus
     if increasedCoverage {
-        corpus.addCallSequence(tx[:i+1])
+        corpus.addCallSequence(sequence[:i+1])
     }
 
     # Check for invariant failures
