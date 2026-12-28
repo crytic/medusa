@@ -82,7 +82,11 @@ The fuzzing configuration defines the parameters for the fuzzing campaign.
 
 - **Type**: [String] (e.g. `["lib/**", "*.test.sol"]`)
 - **Description**: Glob patterns to exclude files from coverage reporting. Useful for excluding libraries, test files, or other contracts that should not be included in coverage metrics.
-- **Default**: `[]`
+- **Default**: `["lib/forge-std/**"]`
+
+  The default pattern removes Forge Standard Library helpers from coverage reports only.
+  Medusa still compiles and executes them. Set `coverageExclusions` to `[]` to include the library.
+  A custom list replaces the default. Use forward slashes in globs on every platform so a backslash before a wildcard cannot be mistaken for an escape.
 
 ### `revertReporterEnabled`
 
