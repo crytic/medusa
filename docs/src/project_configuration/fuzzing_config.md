@@ -77,6 +77,13 @@ The fuzzing configuration defines the parameters for the fuzzing campaign.
   left as an empty string (which it is by default), no corpus will be loaded from disk and stored to disk.
 - **Default**: ""
 
+### `resultsFile`
+
+- **Type**: String
+- **Description**: Write the [campaign results](../testing/reporting.md#results-file) as JSON when the campaign
+  ends. The CLI resolves relative paths from the configuration directory. An empty string disables output.
+- **Default**: `""`
+
 ### `coverageFormats`
 
 - **Type**: [String] (e.g. `["lcov"]`)
