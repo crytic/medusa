@@ -76,7 +76,7 @@ The `--target-contracts` flag allows you to update the target contracts for fuzz
 
 ```shell
 # Set target contracts
-medusa fuzz --target-contracts "TestMyContract, TestMyOtherContract"
+medusa fuzz --target-contracts "TestMyContract,TestMyOtherContract"
 ```
 
 ### `--corpus-dir`
