@@ -26,6 +26,8 @@ def analyze_transactions(transactions, method_counter):
 
 
 def main(subdirectory):
+    if not os.path.isdir(subdirectory):
+        raise NotADirectoryError(subdirectory)
     transaction_seqs = load_json_files_from_subdirectory(subdirectory)
 
     method_counter = Counter()
@@ -35,7 +37,7 @@ def main(subdirectory):
         analyze_transactions(seq, method_counter)
         total_length += len(seq)
 
-    average_length = total_length // len(transaction_seqs)
+    average_length = total_length // len(transaction_seqs) if transaction_seqs else 0
 
     print(f"Number of Sequences in {subdirectory}: {len(transaction_seqs)}")
     print("\n")
