@@ -2,8 +2,14 @@
 
 ## Description
 
-The `startPrank` cheatcode sets `msg.sender` for subsequent external calls until you call `stopPrank`.
+The `startPrank` cheatcode sets `msg.sender` for external calls made directly by the frame that started
+the prank. If a recipient calls another contract, that call keeps its usual sender.
+
+The prank ends when you call `stopPrank`, start another persistent prank, or exit the initiating frame.
 Use [`prank`](./prank.md) to change the sender for a single call.
+
+For a `CALL` that sends ETH, Medusa deducts the value from the pranked sender's balance. The sender needs
+enough ETH for the transfer. Calls to the cheatcode and console addresses keep their usual sender.
 
 ## Example
 

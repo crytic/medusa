@@ -245,6 +245,7 @@ func newTestChainWithStateFactory(
 	// Add our internal tracers to this chain.
 	chain.AddTracer(newTestChainDeploymentsTracer().NativeTracer(), true, false)
 	if testChainConfig.CheatCodeConfig.CheatCodesEnabled {
+		chain.vmConfigExtensions.CallCallerOverride = cheatTracer.overrideCallCaller
 		chain.AddTracer(cheatTracer.NativeTracer(), true, true)
 		cheatTracer.bindToChain(chain)
 	}
