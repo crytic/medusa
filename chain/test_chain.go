@@ -95,6 +95,9 @@ type TestChain struct {
 	// router is used for transaction execution when constructing blocks.
 	transactionTracerRouter *TestChainTracerRouter
 
+	// Retain the deployment tracer so vm.snapshot can restore its metadata with StateDB.
+	deploymentsTracer *testChainDeploymentsTracer
+
 	// Events defines the event system for the TestChain.
 	Events TestChainEvents
 
@@ -243,7 +246,8 @@ func newTestChainWithStateFactory(
 	}
 
 	// Add our internal tracers to this chain.
-	chain.AddTracer(newTestChainDeploymentsTracer().NativeTracer(), true, false)
+	chain.deploymentsTracer = newTestChainDeploymentsTracer()
+	chain.AddTracer(chain.deploymentsTracer.NativeTracer(), true, false)
 	if testChainConfig.CheatCodeConfig.CheatCodesEnabled {
 		chain.AddTracer(cheatTracer.NativeTracer(), true, true)
 		cheatTracer.bindToChain(chain)
@@ -513,6 +517,12 @@ func (t *TestChain) CallContract(msg *core.Message, state types.MedusaStateDB, a
 	// If our provided state is nil, use our current chain state.
 	if state == nil {
 		state = t.state
+	} else {
+		// Cheatcodes use State() for both snapshot and restore. Bind them to the
+		// database being executed, including calls against an earlier block.
+		previousState := t.state
+		t.state = state
+		defer func() { t.state = previousState }()
 	}
 
 	// Obtain our state snapshot to revert any changes after our call

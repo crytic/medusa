@@ -32,6 +32,12 @@ type cheatCodeTracer struct {
 
 	// nativeTracer is the underlying tracer interface that the cheatcode tracer follows
 	nativeTracer *TestChainTracer
+
+	// stateSnapshots maps opaque user-facing snapshot tokens to StateDB and
+	// tracer-managed state checkpoints. The token counter remains monotonic
+	// across transactions.
+	stateSnapshots    map[uint64]*cheatCodeStateSnapshot
+	nextSnapshotToken uint64
 }
 
 // cheatCodeTracerCallFrame represents per-call-frame data traced by a cheatCodeTracer.
@@ -149,6 +155,7 @@ func (t *cheatCodeTracer) OnTxStart(vm *tracing.VMContext, tx *coretypes.Transac
 	t.results = &cheatCodeTracerResults{
 		onChainRevertHooks: nil,
 	}
+	t.stateSnapshots = make(map[uint64]*cheatCodeStateSnapshot)
 	// Store our evm reference
 	t.evmContext = vm
 }
