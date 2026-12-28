@@ -53,9 +53,10 @@ func (t *OptimizationTestCase) Name() string {
 func (t *OptimizationTestCase) LogMessage() *logging.LogBuffer {
 	buffer := logging.NewLogBuffer()
 
-	// If the test case never started, just log the status and name of the test case
+	// If the test case never started, just log the status and name of the test case. A different color is
+	// used so that it is not mistaken for a passing test.
 	if t.Status() == TestCaseStatusNotStarted {
-		buffer.Append(colors.GreenBold, fmt.Sprintf("[%s] ", t.Status()), colors.Bold, t.Name(), colors.Reset, "\n")
+		buffer.Append(colors.YellowBold, fmt.Sprintf("[%s] ", t.Status()), colors.Bold, t.Name(), colors.Reset, "\n")
 		return buffer
 	}
 

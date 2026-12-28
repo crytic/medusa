@@ -53,7 +53,12 @@ func (t *AssertionTestCase) LogMessage() *logging.LogBuffer {
 		return buffer
 	}
 
-	buffer.Append(colors.GreenBold, fmt.Sprintf("[%s] ", t.Status()), colors.Bold, t.Name(), colors.Reset)
+	// If the test never started, use a different color so that it is not mistaken for a passing test.
+	statusColor := colors.GreenBold
+	if t.Status() == TestCaseStatusNotStarted {
+		statusColor = colors.YellowBold
+	}
+	buffer.Append(statusColor, fmt.Sprintf("[%s] ", t.Status()), colors.Bold, t.Name(), colors.Reset)
 	return buffer
 }
 
