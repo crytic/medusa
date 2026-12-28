@@ -275,8 +275,8 @@ func (t *PropertyTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorker
 		testCase := t.testCases[propertyTestMethodId]
 		t.testCasesLock.Unlock()
 
-		// If the test case already failed, skip it
-		if testCase.Status() == TestCaseStatusFailed {
+		// If a failure of the test was already found, skip it
+		if testCase.failureFound() {
 			continue
 		}
 
@@ -289,7 +289,7 @@ func (t *PropertyTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorker
 
 		// If we failed a test, we update our state immediately. We provide a shrink verifier which will update
 		// the call sequence for each shrunken sequence provided that fails the property test.
-		if failedPropertyTest {
+		if failedPropertyTest && testCase.claimFailure() {
 			// Create a request to shrink this call sequence.
 			shrinkRequest := ShrinkCallSequenceRequest{
 				TestName:             testCase.Name(),

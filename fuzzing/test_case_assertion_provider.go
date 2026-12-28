@@ -176,14 +176,14 @@ func (t *AssertionTestCaseProvider) callSequencePostCallTest(worker *FuzzerWorke
 		return shrinkRequests, nil
 	}
 
-	// If the test case already failed, skip it
-	if testCase.Status() == TestCaseStatusFailed {
+	// If a failure of the test was already found, skip it
+	if testCase.failureFound() {
 		return shrinkRequests, nil
 	}
 
-	// If we failed a test, we update our state immediately. We provide a shrink verifier which will update
-	// the call sequence for each shrunken sequence provided that fails the test.
-	if testFailed {
+	// If we failed a test and are the first worker to do so, we shrink the call sequence. We provide a shrink
+	// verifier which will update the call sequence for each shrunken sequence provided that fails the test.
+	if testFailed && testCase.claimFailure() {
 		// Create a request to shrink this call sequence.
 		shrinkRequest := ShrinkCallSequenceRequest{
 			TestName:             testCase.Name(),
