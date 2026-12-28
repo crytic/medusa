@@ -331,11 +331,12 @@ func (fw *FuzzerWorker) testNextCallSequence() (_ []ShrinkCallSequenceRequest, e
 
 	// Return to the testing base even when execution stopped partway through.
 	defer func() {
-		// Reset the value set back to the original
-		fw.valueSet = originalValueSet
 		if rollbackErr := fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex); rollbackErr != nil {
 			err = errors.Join(err, rollbackErr)
 		}
+		// Deployment-removal callbacks mutate the value set during rollback.
+		// Restore the original seeds only after those callbacks have run.
+		fw.valueSet = originalValueSet
 	}()
 
 	// Initialize a new sequence within our sequence generator.
