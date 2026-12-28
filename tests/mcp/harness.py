@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import httpx
 
 SOURCE = Path(__file__).with_name("Counter.sol")
+STEERING = Path(__file__).with_name("Steering.sol")
 PROTOCOL = "2025-11-25"
 
 
@@ -60,6 +61,13 @@ def call(c, name, arguments=None):
     return result["structuredContent"]
 
 
+def tool_error(c, name, arguments=None):
+    result = rpc(c, "tools/call", {"name": name, "arguments": arguments or {}})
+    assert result["isError"] is True, result
+    assert result["content"][0]["type"] == "text", result
+    return result["content"][0]["text"]
+
+
 def poll(check, timeout=15):
     """Return the first truthy result. Propagate unexpected errors immediately."""
     deadline = time.monotonic() + timeout
@@ -85,21 +93,32 @@ def _initialize(c):
 
 
 @contextmanager
-def launch(*, port="auto", coverage=True, failing=False, ready=True, flags=()):
+def launch(
+    *,
+    port="auto",
+    coverage=True,
+    failing=False,
+    ready=True,
+    flags=(),
+    steering=False,
+    worker_reset_limit=None,
+    fuzzing=None,
+):
     """Start a passing campaign by default. Always reap the process, even on setup failure."""
     if port == "auto":
         port = free_port()
     args = [os.environ["MEDUSA_BIN"], "fuzz"]
     if port is not None:
         args.extend(["--mcp-port", str(port)])
+    source = STEERING if steering else SOURCE
     config = {
-        "compilation": {"platform": "solc", "platformConfig": {"target": SOURCE.name}},
+        "compilation": {"platform": "solc", "platformConfig": {"target": source.name}},
         "slither": {"useSlither": False},
         "logging": {"noColor": True},
         "fuzzing": {
             "workers": 2,
             "callSequenceLength": 4,
-            "targetContracts": ["Counter"],
+            "targetContracts": [source.stem],
             "corpusDirectory": "corpus",
             "coverageEnabled": coverage,
             "testing": {
@@ -109,9 +128,13 @@ def launch(*, port="auto", coverage=True, failing=False, ready=True, flags=()):
             },
         },
     }
+    if worker_reset_limit is not None:
+        config["fuzzing"]["workerResetLimit"] = worker_reset_limit
+    if fuzzing:
+        config["fuzzing"].update(fuzzing)
     with TemporaryDirectory(prefix="medusa-mcp-") as tmp:
         directory = Path(tmp)
-        shutil.copyfile(SOURCE, directory / SOURCE.name)
+        shutil.copyfile(source, directory / source.name)
         (directory / "medusa.json").write_text(json.dumps(config))
         with (directory / "medusa.log").open("wb") as log:
             proc = subprocess.Popen([*args, *flags], cwd=directory, stdout=log, stderr=subprocess.STDOUT)

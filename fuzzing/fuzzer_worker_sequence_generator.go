@@ -1,6 +1,7 @@
 package fuzzing
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -204,6 +205,26 @@ func (g *CallSequenceGenerator) InitializeNextSequence() (bool, error) {
 		return false, nil
 	}
 
+	// Build a selected prefix once, leaving the tail for normal generation. PopSequenceElement
+	// still fills each call's nonce immediately before execution.
+	if prefix := g.worker.fuzzer.Hooks.CallSequencePrefix; prefix != nil {
+		templates := prefix(g.worker.workerIndex)
+		if len(templates) > len(g.baseSequence) {
+			return true, fmt.Errorf("call prefix exceeds the configured sequence length")
+		}
+		for i := range templates {
+			target := templates[i].Target
+			element, err := g.generateMethodElement(&target, templates[i].Arguments)
+			if err != nil {
+				return true, fmt.Errorf("could not generate prefix call %d: %w", i, err)
+			}
+			g.baseSequence[i] = element
+		}
+		if len(templates) > 0 {
+			return true, nil
+		}
+	}
+
 	// We'll decide whether to create a new call sequence or mutating existing corpus call sequences. Any entries we
 	// leave as nil will be populated by a newly generated call prior to being fetched from this provider.
 
@@ -218,7 +239,7 @@ func (g *CallSequenceGenerator) InitializeNextSequence() (bool, error) {
 		// Get a random mutator function.
 		corpusMutationFunc, err := g.mutationStrategyChooser.Choose()
 		if err != nil {
-			return true, fmt.Errorf("could not generate a corpus mutation derived call sequence due to an error obtaining a mutation method: %v", err)
+			return true, fmt.Errorf("could not generate a corpus mutation derived call sequence due to an error obtaining a mutation method: %w", err)
 		}
 
 		// If we have a corpus mutation method, call it to generate our base sequence, then set the pre-fetch modify
@@ -226,7 +247,13 @@ func (g *CallSequenceGenerator) InitializeNextSequence() (bool, error) {
 		if corpusMutationFunc != nil && corpusMutationFunc.CallSequenceGeneratorFunc != nil {
 			err = corpusMutationFunc.CallSequenceGeneratorFunc(g, g.baseSequence)
 			if err != nil {
-				return true, fmt.Errorf("could not generate a corpus mutation derived call sequence due to an error executing a mutation method: %v", err)
+				// Pruning may remove the last seed after the count check or between
+				// two draws. Discard any partial mutation and generate fresh calls.
+				if errors.Is(err, randomutils.ErrNoChoices) {
+					clear(g.baseSequence)
+					return true, nil
+				}
+				return true, fmt.Errorf("could not generate a corpus mutation derived call sequence due to an error executing a mutation method: %w", err)
 			}
 			g.prefetchModifyCallFunc = corpusMutationFunc.PrefetchModifyCallFunc
 		}
@@ -304,6 +331,15 @@ func (g *CallSequenceGenerator) generateNewElement() (*calls.CallSequenceElement
 		selectedMethod = &g.worker.stateChangingMethods[g.worker.randomProvider.Intn(len(g.worker.stateChangingMethods))]
 	}
 
+	return g.generateMethodElement(selectedMethod, nil)
+}
+
+// generateMethodElement uses worker-local generation for all unspecified arguments and transaction fields.
+func (g *CallSequenceGenerator) generateMethodElement(selectedMethod *contracts.DeployedContractMethod, overrides []any) (*calls.CallSequenceElement, error) {
+	if overrides != nil && len(overrides) != len(selectedMethod.Method.Inputs) {
+		return nil, fmt.Errorf("expected %d arguments for %s, got %d", len(selectedMethod.Method.Inputs), selectedMethod.Method.Sig, len(overrides))
+	}
+
 	// Select a random sender
 	selectedSender := g.worker.fuzzer.senders[g.worker.randomProvider.Intn(len(g.worker.fuzzer.senders))]
 
@@ -316,8 +352,13 @@ func (g *CallSequenceGenerator) generateNewElement() (*calls.CallSequenceElement
 
 	// Generate fuzzed parameters for the function call
 	args := make([]any, len(selectedMethod.Method.Inputs))
-	for i := 0; i < len(args); i++ {
-		// Create our fuzzed parameters.
+	hasFixedInputs := false
+	for i := range args {
+		if overrides != nil && overrides[i] != nil {
+			args[i] = overrides[i]
+			hasFixedInputs = true
+			continue
+		}
 		input := selectedMethod.Method.Inputs[i]
 		args[i] = valuegeneration.GenerateAbiValue(g.config.ValueGenerator, &input.Type)
 	}
@@ -334,10 +375,19 @@ func (g *CallSequenceGenerator) generateNewElement() (*calls.CallSequenceElement
 		// Otherwise, create our message using the provided parameters.
 		// We fill out some fields and populate the rest from our TestChain properties.
 		// TODO: We likely want to make gasPrice fluctuate within some sensible range here.
-		msg = calls.NewCallMessageWithAbiValueData(selectedSender, &selectedMethod.Address, 0, value, g.worker.fuzzer.config.Fuzzing.TransactionGasLimit, nil, nil, nil, &calls.CallMessageDataAbiValues{
+		data := &calls.CallMessageDataAbiValues{
 			Method:      &selectedMethod.Method,
 			InputValues: args,
-		})
+		}
+		if hasFixedInputs {
+			// Detach mutable inputs (including nested arrays and big integers) from the shared template.
+			var err error
+			data, err = data.Clone()
+			if err != nil {
+				return nil, err
+			}
+		}
+		msg = calls.NewCallMessageWithAbiValueData(selectedSender, &selectedMethod.Address, 0, value, g.worker.fuzzer.config.Fuzzing.TransactionGasLimit, nil, nil, nil, data)
 	}
 
 	// Disable nonce and EOA checks if requested by config
@@ -377,7 +427,7 @@ func callSeqGenFuncCorpusHead(sequenceGenerator *CallSequenceGenerator, sequence
 	// Obtain a call sequence from the corpus
 	corpusSequence, err := sequenceGenerator.worker.fuzzer.corpus.RandomMutationTargetSequence()
 	if err != nil {
-		return fmt.Errorf("could not obtain corpus call sequence for head mutation: %v", err)
+		return fmt.Errorf("could not obtain corpus call sequence for head mutation: %w", err)
 	}
 
 	// Determine the length of the slice to be copied in the head.
@@ -394,7 +444,7 @@ func callSeqGenFuncCorpusTail(sequenceGenerator *CallSequenceGenerator, sequence
 	// Obtain a call sequence from the corpus
 	corpusSequence, err := sequenceGenerator.worker.fuzzer.corpus.RandomMutationTargetSequence()
 	if err != nil {
-		return fmt.Errorf("could not obtain corpus call sequence for tail mutation: %v", err)
+		return fmt.Errorf("could not obtain corpus call sequence for tail mutation: %w", err)
 	}
 
 	// Determine a random position to slice the call sequence.
@@ -413,11 +463,11 @@ func callSeqGenFuncSpliceAtRandom(sequenceGenerator *CallSequenceGenerator, sequ
 	// Obtain two corpus call sequence entries
 	headSequence, err := sequenceGenerator.worker.fuzzer.corpus.RandomMutationTargetSequence()
 	if err != nil {
-		return fmt.Errorf("could not obtain head corpus call sequence for splice-at-random corpus mutation: %v", err)
+		return fmt.Errorf("could not obtain head corpus call sequence for splice-at-random corpus mutation: %w", err)
 	}
 	tailSequence, err := sequenceGenerator.worker.fuzzer.corpus.RandomMutationTargetSequence()
 	if err != nil {
-		return fmt.Errorf("could not obtain tail corpus call sequence for splice-at-random corpus mutation: %v", err)
+		return fmt.Errorf("could not obtain tail corpus call sequence for splice-at-random corpus mutation: %w", err)
 	}
 
 	// Determine a random position to slice off the head of the call sequence.
@@ -445,11 +495,11 @@ func callSeqGenFuncInterleaveAtRandom(sequenceGenerator *CallSequenceGenerator, 
 	// Obtain two corpus call sequence entries
 	firstSequence, err := sequenceGenerator.worker.fuzzer.corpus.RandomMutationTargetSequence()
 	if err != nil {
-		return fmt.Errorf("could not obtain first corpus call sequence for interleave-at-random corpus mutation: %v", err)
+		return fmt.Errorf("could not obtain first corpus call sequence for interleave-at-random corpus mutation: %w", err)
 	}
 	secondSequence, err := sequenceGenerator.worker.fuzzer.corpus.RandomMutationTargetSequence()
 	if err != nil {
-		return fmt.Errorf("could not obtain second corpus call sequence for interleave-at-random corpus mutation: %v", err)
+		return fmt.Errorf("could not obtain second corpus call sequence for interleave-at-random corpus mutation: %w", err)
 	}
 
 	// Determine how many transactions to take from the first sequence and slice it.

@@ -6,19 +6,27 @@ from threading import Barrier
 
 import pytest
 
-from harness import SOURCE, call, launch, poll, rpc
+from harness import SOURCE, call, launch, poll, rpc, tool_error
 
 READ_TOOLS = ("status", "tests", "target", "show_coverage", "dump_lcov")
+CONTROL_TOOLS = (
+    "stop",
+    "sample",
+    "inject_fuzz_transactions",
+    "clear_fuzz_priorities",
+    "reload_corpus",
+)
 
 
 def test_tool_list(campaign):
     result = rpc(campaign, "tools/list")
     tools = result["tools"]
     assert not result.get("nextCursor")
-    assert sorted(tool["name"] for tool in tools) == sorted((*READ_TOOLS, "stop"))
+    expected = (*READ_TOOLS, "execute_sequence", *CONTROL_TOOLS)
+    assert sorted(tool["name"] for tool in tools) == sorted(expected)
     for tool in tools:
         assert tool["description"].strip()
-        assert tool["annotations"]["readOnlyHint"] is (tool["name"] in READ_TOOLS)
+        assert tool["annotations"]["readOnlyHint"] is (tool["name"] not in CONTROL_TOOLS)
         if tool["name"] == "stop":
             assert tool["annotations"]["destructiveHint"] is True
 
@@ -41,6 +49,9 @@ def test_status_advances(campaign):
     assert status["coverageEnabled"] is True
     assert status["workers"] == 2
     assert status["testLimit"] == 0
+    assert status["priorityActive"] is False
+    assert status["prioritySelections"] == 0
+    assert status["samples"] == []
 
 
 def test_registered_tests_and_confirmed_failure(campaign):
@@ -119,10 +130,7 @@ def test_source_lines_and_live_lcov(campaign):
     ],
 )
 def test_tool_errors(campaign, tool, arguments, message):
-    result = rpc(campaign, "tools/call", {"name": tool, "arguments": arguments})
-    assert result["isError"] is True
-    assert result["content"][0]["type"] == "text"
-    assert message in result["content"][0]["text"]
+    assert message in tool_error(campaign, tool, arguments)
 
 
 def test_concurrent_reads_during_fuzzing(campaign):

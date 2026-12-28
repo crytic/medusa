@@ -22,7 +22,8 @@ medusa fuzz --config myConfig.json
 ### `--mcp-port`
 
 Enable the [local MCP server](./mcp.md) on an available port from 1 to 65535. By default, Medusa
-opens no MCP listener. Any process that can reach the loopback port can inspect and stop the campaign.
+opens no MCP listener. Any process that can reach the loopback port can inspect, steer and stop the
+campaign without authentication. Use a trusted machine.
 
 ```shell
 medusa fuzz --mcp-port 8765

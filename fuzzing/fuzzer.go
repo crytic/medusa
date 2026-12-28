@@ -1121,8 +1121,8 @@ func (f *Fuzzer) Start() error {
 	if totalCallSequences, testResults := f.corpus.CallSequenceEntryCount(); totalCallSequences > 0 || testResults > 0 {
 		f.logger.Info("Initializing corpus...")
 
-		// Monitor corpus initialization
-		go f.monitorCorpusInitialization()
+		// Later discoveries and imports are outside the startup replay queue.
+		go f.monitorCorpusInitialization(totalCallSequences, testResults)
 	}
 
 	// Start the corpus pruner.
@@ -1139,7 +1139,7 @@ func (f *Fuzzer) Start() error {
 	go f.printMetricsLoop()
 
 	// Publish a fuzzer starting event.
-	err = f.Events.FuzzerStarting.Publish(FuzzerStartingEvent{Fuzzer: f})
+	err = f.Events.FuzzerStarting.Publish(FuzzerStartingEvent{Fuzzer: f, baseTestChain: baseTestChain})
 	if err != nil {
 		f.logger.Error("FuzzerStarting event subscriber returned an error", err)
 		return err
@@ -1272,9 +1272,8 @@ func (f *Fuzzer) Terminate() {
 
 // monitorCorpusInitialization monitors the corpus initialization process and logs the corpus health when it is complete.
 // This goroutine is short-lived and exits when the corpus is initialized.
-func (f *Fuzzer) monitorCorpusInitialization() {
+func (f *Fuzzer) monitorCorpusInitialization(totalSequences, totalTestResults int) {
 	// There is nothing to do if there are no corpus elements or unexecuted call sequences
-	totalSequences, totalTestResults := f.corpus.CallSequenceEntryCount()
 	if !f.corpus.InitializingCorpus() || totalSequences == 0 || totalTestResults == 0 {
 		return
 	}
@@ -1289,7 +1288,6 @@ func (f *Fuzzer) monitorCorpusInitialization() {
 		}
 
 		// Calculate the necessary variables for corpus health
-		totalSequences, totalTestResults := f.corpus.CallSequenceEntryCount()
 		totalCorpusEntries := totalSequences + totalTestResults
 		validSequences := f.corpus.ValidCallSequences()
 		invalidSequences := int(totalSequences - int(validSequences))

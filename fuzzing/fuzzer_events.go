@@ -1,6 +1,11 @@
 package fuzzing
 
 import (
+	"errors"
+	"maps"
+
+	"github.com/crytic/medusa-geth/common"
+	"github.com/crytic/medusa/chain"
 	"github.com/crytic/medusa/events"
 )
 
@@ -26,6 +31,41 @@ type FuzzerEvents struct {
 type FuzzerStartingEvent struct {
 	// Fuzzer represents the instance of the fuzzing.Fuzzer for which the event occurred.
 	Fuzzer *Fuzzer
+
+	baseTestChain *chain.TestChain
+}
+
+// StopRequested reports cancellation or timeout, which can precede the
+// FuzzerStopping event while workers finish shrinking and the corpus flushes.
+func (e FuzzerStartingEvent) StopRequested() bool {
+	return e.Fuzzer != nil && e.Fuzzer.ctx != nil && e.Fuzzer.ctx.Err() != nil
+}
+
+// CloneChain replays the committed setup blocks into a private chain, as workers
+// do. Callers must close the clone and finish using it before the campaign ends.
+func (e FuzzerStartingEvent) CloneChain() (*chain.TestChain, error) {
+	if e.baseTestChain == nil {
+		return nil, errors.New("campaign setup chain is unavailable")
+	}
+	var created *chain.TestChain
+	clone, err := e.baseTestChain.Clone(func(c *chain.TestChain) error {
+		created = c
+		return nil
+	})
+	// Clone returns nil if replay fails after creating the chain.
+	if err != nil && created != nil {
+		created.Close()
+	}
+	return clone, err
+}
+
+// DeployedContracts returns a copy of the addresses recorded by the standard
+// chain setup. It excludes contracts already present in the genesis state.
+func (e FuzzerStartingEvent) DeployedContracts() map[string]common.Address {
+	if e.Fuzzer == nil {
+		return nil
+	}
+	return maps.Clone(e.Fuzzer.deployedLibraries)
 }
 
 // FuzzerStoppingEvent describes an event where a fuzzing.Fuzzer is exiting the main fuzzing loop.
