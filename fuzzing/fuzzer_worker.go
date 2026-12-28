@@ -163,7 +163,7 @@ func (fw *FuzzerWorker) ValueMutator() valuegeneration.ValueMutator {
 // should have in the corpus' weighted random chooser.
 func (fw *FuzzerWorker) getNewCorpusCallSequenceWeight() *big.Int {
 	// Return our weight, ensuring it is non-zero.
-	return new(big.Int).Add(fw.workerMetrics().sequencesTested, big.NewInt(1))
+	return new(big.Int).Add(new(big.Int).SetUint64(fw.workerMetrics().sequencesTested.Load()), big.NewInt(1))
 }
 
 // onChainContractDeploymentAddedEvent is the event callback used when the chain detects a new contract deployment.
@@ -395,9 +395,9 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		}
 
 		// Update our metrics
-		fw.workerMetrics().callsTested.Add(fw.workerMetrics().callsTested, big.NewInt(1))
+		fw.workerMetrics().callsTested.Add(1)
 		lastCallSequenceElement := currentlyExecutedSequence[len(currentlyExecutedSequence)-1]
-		fw.workerMetrics().gasUsed.Add(fw.workerMetrics().gasUsed, new(big.Int).SetUint64(lastCallSequenceElement.ChainReference.Block.MessageResults[lastCallSequenceElement.ChainReference.TransactionIndex].Receipt.GasUsed))
+		fw.workerMetrics().gasUsed.Add(lastCallSequenceElement.ChainReference.MessageResults().Receipt.GasUsed)
 		fw.workerMetrics().updateRevertMetrics(lastCallSequenceElement)
 
 		// If our fuzzer context or the emergency context is cancelled, exit out immediately without results.
@@ -539,7 +539,8 @@ func (fw *FuzzerWorker) shrinkCallSequence(shrinkRequest ShrinkCallSequenceReque
 	shrinkAttempts := uint64(0)
 
 	// Set shrinking flag and log start
-	fw.workerMetrics().shrinking = true
+	fw.workerMetrics().shrinking.Store(true)
+	defer fw.workerMetrics().shrinking.Store(false)
 	fw.fuzzer.logger.Info("[Worker ", fw.workerIndex, "] Shrinking call sequence for ", colors.GreenBold,
 		shrinkRequest.TestName, colors.Bold, " with ", len(shrinkRequest.CallSequenceToShrink), " call(s)")
 
@@ -590,8 +591,6 @@ func (fw *FuzzerWorker) shrinkCallSequence(shrinkRequest ShrinkCallSequenceReque
 
 	fw.fuzzer.logger.Info("[Worker ", fw.workerIndex, "] Shrinking complete after ",
 		shrinkAttempts, " attempts (limit: ", shrinkLimit, ")")
-
-	fw.workerMetrics().shrinking = false
 
 	// If the shrink request wanted the sequence recorded in the corpus, do so now.
 	if shrinkRequest.RecordResultInCorpus {
@@ -701,7 +700,7 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 	}
 
 	// Increase our generation metric as we successfully generated a test node
-	fw.workerMetrics().workerStartupCount.Add(fw.workerMetrics().workerStartupCount, big.NewInt(1))
+	fw.workerMetrics().workerStartupCount.Add(1)
 
 	// Save the current block index as all contracts have been deployed at this point, and we'll want to revert
 	// to this state between testing.
@@ -714,7 +713,7 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 	// execute any outstanding shrink requests and then exit.
 	sequencesTested := 0
 	fuzzingComplete := false
-	for sequencesTested <= fw.fuzzer.config.Fuzzing.WorkerResetLimit {
+	for {
 		// Immediately exit if the emergency context is triggered
 		if utils.CheckContextDone(fw.fuzzer.emergencyCtx) {
 			return true, nil
@@ -754,6 +753,18 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 			return true, nil
 		}
 
+		// A shrink callback can request a graceful stop. Give the completion
+		// handler its turn even if this worker is already due for a reset.
+		if utils.CheckContextDone(fw.fuzzer.ctx) {
+			continue
+		}
+
+		// Drain pending shrink requests and publish TestingComplete before
+		// recycling a worker at its reset boundary.
+		if sequencesTested > fw.fuzzer.config.Fuzzing.WorkerResetLimit {
+			return false, nil
+		}
+
 		// Emit an event indicating the worker is about to test a new call sequence.
 		err := fw.Events.CallSequenceTesting.Publish(FuzzerWorkerCallSequenceTestingEvent{
 			Worker: fw,
@@ -780,10 +791,8 @@ func (fw *FuzzerWorker) run(baseTestChain *chain.TestChain) (bool, error) {
 		}
 
 		// Update our sequences tested metrics
-		fw.workerMetrics().sequencesTested.Add(fw.workerMetrics().sequencesTested, big.NewInt(1))
+		fw.workerMetrics().sequencesTested.Add(1)
 		sequencesTested++
 	}
 
-	// We have not cancelled fuzzing operations, but this worker exited, signalling for it to be regenerated.
-	return false, nil
 }
