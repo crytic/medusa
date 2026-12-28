@@ -363,6 +363,10 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		return fw.sequenceGenerator.PopSequenceElement()
 	}
 
+	// A test hook error can interrupt a failure claimed by another provider.
+	// Keep it separate from errors that only invalidate a stale corpus entry.
+	var postCallTestErr error
+
 	// Our "post execution check function" method will check coverage and call all testing functions. If one returns a
 	// request for a shrunk call sequence, we exit our call sequence execution immediately to go fulfill the shrink
 	// request. Additionally, the execution check function will also attempt to add any return data to the value set for
@@ -389,7 +393,8 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		for _, callSequenceTestFunc := range fw.fuzzer.Hooks.CallSequenceTestFuncs {
 			newShrinkRequests, err := callSequenceTestFunc(fw, currentlyExecutedSequence)
 			if err != nil {
-				return true, err
+				postCallTestErr = err
+				return true, nil
 			}
 			shrinkCallSequenceRequests = append(shrinkCallSequenceRequests, newShrinkRequests...)
 		}
@@ -423,8 +428,13 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		return nil, err
 	}
 
-	// If our fuzzer context is done, exit out immediately without results.
-	if utils.CheckContextDone(fw.fuzzer.ctx) {
+	if postCallTestErr != nil {
+		return nil, postCallTestErr
+	}
+
+	// A graceful stop still drains newly claimed failures. Dropping them here
+	// would prevent every other worker from reporting the same failure.
+	if utils.CheckContextDone(fw.fuzzer.emergencyCtx) || (utils.CheckContextDone(fw.fuzzer.ctx) && len(shrinkCallSequenceRequests) == 0) {
 		return nil, nil
 	}
 
