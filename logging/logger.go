@@ -3,6 +3,7 @@ package logging
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/crytic/medusa/logging/colors"
@@ -56,13 +57,10 @@ type StructuredLogInfo map[string]any
 // streams logs to, call the Logger.AddWriter and Logger.RemoveWriter functions.
 func NewLogger(level zerolog.Level) *Logger {
 	return &Logger{
-		level:                    level,
-		structuredLogger:         zerolog.New(nil).Level(level),
-		structuredWriters:        make([]io.Writer, 0),
-		unstructuredLogger:       zerolog.New(nil).Level(level),
-		unstructuredWriters:      make([]io.Writer, 0),
-		unstructuredColorLogger:  zerolog.New(nil).Level(level),
-		unstructuredColorWriters: make([]io.Writer, 0),
+		level:                   level,
+		structuredLogger:        zerolog.New(nil).Level(level),
+		unstructuredLogger:      zerolog.New(nil).Level(level),
+		unstructuredColorLogger: zerolog.New(nil).Level(level),
 	}
 }
 
@@ -75,25 +73,15 @@ func (l *Logger) NewSubLogger(key string, value string) *Logger {
 	subUnstructuredColoredLogger := l.unstructuredColorLogger.With().Str(key, value).Logger()
 	subUnstructuredLogger := l.unstructuredLogger.With().Str(key, value).Logger()
 
-	// Create new slices for the writers since we want to make a deep copy for each one
-	subStructuredWriters := make([]io.Writer, len(l.structuredWriters))
-	copy(subStructuredWriters, l.structuredWriters)
-
-	subUnstructuredColorWriters := make([]io.Writer, len(l.unstructuredColorWriters))
-	copy(subUnstructuredColorWriters, l.unstructuredColorWriters)
-
-	subUnstructuredWriters := make([]io.Writer, len(l.unstructuredWriters))
-	copy(subUnstructuredWriters, l.unstructuredWriters)
-
-	// Return a new logger
+	// Copy the writer lists so the parent and child can change their outputs independently.
 	return &Logger{
 		level:                    l.level,
 		structuredLogger:         subStructuredLogger,
-		structuredWriters:        subStructuredWriters,
+		structuredWriters:        slices.Clone(l.structuredWriters),
 		unstructuredColorLogger:  subUnstructuredColoredLogger,
-		unstructuredColorWriters: subUnstructuredColorWriters,
+		unstructuredColorWriters: slices.Clone(l.unstructuredColorWriters),
 		unstructuredLogger:       subUnstructuredLogger,
-		unstructuredWriters:      subUnstructuredWriters,
+		unstructuredWriters:      slices.Clone(l.unstructuredWriters),
 	}
 }
 
@@ -110,9 +98,8 @@ func (l *Logger) AddWriter(writer io.Writer, format LogFormat, colored bool) {
 				return
 			}
 		}
-		// Add the writer and recreate the logger
-		l.structuredWriters = append(l.structuredWriters, writer)
-		l.structuredLogger = zerolog.New(zerolog.MultiLevelWriter(l.structuredWriters...)).Level(l.level).With().Timestamp().Logger()
+		// Add the writer and update the logger's output
+		l.structuredLogger, l.structuredWriters = appendLogWriter(l.structuredLogger, l.structuredWriters, writer)
 		return
 	}
 
@@ -129,9 +116,8 @@ func (l *Logger) AddWriter(writer io.Writer, format LogFormat, colored bool) {
 				return
 			}
 		}
-		// Add the unstructured writer and recreate the logger
-		l.unstructuredColorWriters = append(l.unstructuredColorWriters, unstructuredWriter)
-		l.unstructuredColorLogger = zerolog.New(zerolog.MultiLevelWriter(l.unstructuredColorWriters...)).Level(l.level).With().Timestamp().Logger()
+		// Add the unstructured writer and update the logger's output
+		l.unstructuredColorLogger, l.unstructuredColorWriters = appendLogWriter(l.unstructuredColorLogger, l.unstructuredColorWriters, unstructuredWriter)
 	}
 
 	// Otherwise, try to add the writer to the list of channels that want unstructured, un-colored logs
@@ -143,10 +129,20 @@ func (l *Logger) AddWriter(writer io.Writer, format LogFormat, colored bool) {
 				return
 			}
 		}
-		// Add the unstructured writer and recreate the logger
-		l.unstructuredWriters = append(l.unstructuredWriters, unstructuredWriter)
-		l.unstructuredLogger = zerolog.New(zerolog.MultiLevelWriter(l.unstructuredWriters...)).Level(l.level).With().Timestamp().Logger()
+		// Add the unstructured writer and update the logger's output
+		l.unstructuredLogger, l.unstructuredWriters = appendLogWriter(l.unstructuredLogger, l.unstructuredWriters, unstructuredWriter)
 	}
+}
+
+// appendLogWriter adds a writer to the logger's output while preserving its context.
+func appendLogWriter(logger zerolog.Logger, writers []io.Writer, writer io.Writer) (zerolog.Logger, []io.Writer) {
+	// A nil list marks a stream that has never had a writer. An empty, non-nil list
+	// retains the timestamp hook after the last writer is removed.
+	if writers == nil {
+		logger = logger.With().Timestamp().Logger()
+	}
+	writers = append(writers, writer)
+	return logger.Output(zerolog.MultiLevelWriter(writers...)), writers
 }
 
 // RemoveWriter will remove a writer from the list of writers that the logger manages. The writer will be either removed
@@ -159,9 +155,9 @@ func (l *Logger) RemoveWriter(writer io.Writer, format LogFormat, colored bool) 
 		// Check for writer existence
 		for i, w := range l.structuredWriters {
 			if w == writer {
-				// Remove the writer and recreate the logger
+				// Remove the writer and update the logger's output
 				l.structuredWriters = append(l.structuredWriters[:i], l.structuredWriters[i+1:]...)
-				l.structuredLogger = zerolog.New(zerolog.MultiLevelWriter(l.structuredWriters...)).Level(l.level).With().Timestamp().Logger()
+				l.structuredLogger = l.structuredLogger.Output(zerolog.MultiLevelWriter(l.structuredWriters...))
 			}
 		}
 	}
@@ -172,9 +168,9 @@ func (l *Logger) RemoveWriter(writer io.Writer, format LogFormat, colored bool) 
 		for i, w := range l.unstructuredColorWriters {
 			// We must convert the writer to a console writer to correctly check for existence within the list
 			if w.(zerolog.ConsoleWriter).Out == writer {
-				// Remove the writer and recreate the logger
+				// Remove the writer and update the logger's output
 				l.unstructuredColorWriters = append(l.unstructuredColorWriters[:i], l.unstructuredColorWriters[i+1:]...)
-				l.unstructuredColorLogger = zerolog.New(zerolog.MultiLevelWriter(l.unstructuredColorWriters...)).Level(l.level).With().Timestamp().Logger()
+				l.unstructuredColorLogger = l.unstructuredColorLogger.Output(zerolog.MultiLevelWriter(l.unstructuredColorWriters...))
 			}
 		}
 	}
@@ -185,9 +181,9 @@ func (l *Logger) RemoveWriter(writer io.Writer, format LogFormat, colored bool) 
 		for i, w := range l.unstructuredWriters {
 			// We must convert the writer to a console writer to correctly check for existence within the list
 			if w.(zerolog.ConsoleWriter).Out == writer {
-				// Remove the writer and recreate the logger
+				// Remove the writer and update the logger's output
 				l.unstructuredWriters = append(l.unstructuredWriters[:i], l.unstructuredWriters[i+1:]...)
-				l.unstructuredLogger = zerolog.New(zerolog.MultiLevelWriter(l.unstructuredWriters...)).Level(l.level).With().Timestamp().Logger()
+				l.unstructuredLogger = l.unstructuredLogger.Output(zerolog.MultiLevelWriter(l.unstructuredWriters...))
 			}
 		}
 	}
