@@ -1,7 +1,10 @@
 package fuzzing
 
 import (
+	"errors"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/crytic/medusa/fuzzing/calls"
@@ -67,6 +70,45 @@ func TestAddSequence(t *testing.T) {
 			require.Equal(t, []uint64{1, 2}, replayed)
 			_, err = f.AddSequence(input)
 			require.ErrorIs(t, err, ErrNoCampaignRunning)
+		},
+	})
+}
+
+func TestAddSequenceRetry(t *testing.T) {
+	root := t.TempDir()
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/chain/sequence_preview.sol",
+		configUpdates: func(cfg *config.ProjectConfig) {
+			cfg.Fuzzing.TargetContracts = []string{"Preview"}
+			cfg.Fuzzing.CoverageEnabled = false
+			cfg.Fuzzing.CorpusDirectory = root
+			cfg.Slither.UseSlither = false
+		},
+		method: func(fc *fuzzerTestContext) {
+			t, f := fc.t, fc.fuzzer
+			stop := errors.New("finished checking persistence")
+			f.Events.FuzzerStarting.Subscribe(func(FuzzerStartingEvent) error {
+				path := filepath.Join(root, "call_sequences")
+				if _, err := os.Stat(path); err == nil {
+					require.NoError(t, os.Remove(path))
+				}
+				require.NoError(t, os.WriteFile(path, []byte("blocked"), 0600))
+				input := []CallInput{{Contract: "Preview", Method: "total"}}
+				first, err := f.AddSequence(input)
+				require.Error(t, err)
+				require.True(t, first.AddedToCorpus)
+				require.NoError(t, os.Remove(path))
+				retry, err := f.AddSequence(input)
+				require.NoError(t, err)
+				require.False(t, retry.AddedToCorpus)
+				files, err := os.ReadDir(path)
+				require.NoError(t, err)
+				require.Len(t, files, 1)
+				require.NotNil(t, f.corpus.UnexecutedCallSequence())
+				require.Nil(t, f.corpus.UnexecutedCallSequence())
+				return stop
+			})
+			require.ErrorIs(t, f.Start(), stop)
 		},
 	})
 }
