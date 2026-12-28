@@ -96,8 +96,6 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 		return nil, err
 	}
 
-	addExpectRevertCheatCodes(contract, typeBytes4, typeBytes, typeAddress, typeUint64)
-
 	// Warp: Sets VM timestamp. Note that this _permanently_ updates the block timestamp for the remainder of the
 	// chain's lifecycle.
 	contract.addMethod(
@@ -569,6 +567,8 @@ func getStandardCheatCodeContract(tracer *cheatCodeTracer) (*CheatCodeContract, 
 			return []any{reverted}, rawReturnData
 		},
 	)
+
+	addExpectRevertCheatCodes(contract, typeBytes4, typeBytes, typeAddress, typeUint64)
 
 	// FFI: Run arbitrary command on base OS
 	contract.addMethod(
