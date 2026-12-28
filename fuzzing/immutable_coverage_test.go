@@ -23,34 +23,60 @@ import (
 func TestLinkKnownContractBytecodesUpdatesImmutableDefinitionAndArtifact(t *testing.T) {
 	const placeholder = "1234567890123456789012345678901234"
 	rawRuntime := []byte("aa__$" + placeholder + "$__0000bb")
-	compiledContract := &compilationTypes.CompiledContract{
+	template := compilationTypes.CompiledContract{
 		InitBytecode:                       rawRuntime,
 		RuntimeBytecode:                    rawRuntime,
 		RuntimeBytecodeImmutableReferences: []compilationTypes.ImmutableReference{{Start: 21, Length: 2}},
 		LibraryPlaceholders:                map[string]any{placeholder: "CoverageLibrary"},
 	}
-	compilation := compilationTypes.NewCompilation()
-	compilation.SourcePathToArtifact["Child.sol"] = compilationTypes.SourceArtifact{
-		Contracts: map[string]compilationTypes.CompiledContract{"Child": *compiledContract},
+	original := compilationTypes.NewCompilation()
+	original.SourcePathToArtifact["Child.sol"] = compilationTypes.SourceArtifact{
+		Contracts: map[string]compilationTypes.CompiledContract{"Child": template},
 	}
-	definition := contracts.NewContract("Child", "Child.sol", compiledContract, compilation)
-	fuzzer := &Fuzzer{
-		contractDefinitions: contracts.Contracts{definition},
-		deployedLibraries: map[string]common.Address{
-			"CoverageLibrary": common.HexToAddress("0x1234"),
-		},
-	}
+	original.SourceCode["Child.sol"] = []byte("contract Child {}")
+	cfg, err := config.GetDefaultProjectConfig("")
+	require.NoError(t, err)
+	cfg.Slither.UseSlither = false
+	fuzzer, err := NewFuzzer(*cfg)
+	require.NoError(t, err)
+	fuzzer.ctx = t.Context()
+	defaults, err := config.GetDefaultProjectConfig("crytic-compile")
+	require.NoError(t, err)
+	fuzzer.config.Compilation = defaults.Compilation
+	fuzzer.AddCompilationTargets([]compilationTypes.Compilation{*original})
+	require.Len(t, fuzzer.contractDefinitions, 1)
+	definition := fuzzer.contractDefinitions[0]
+	compilation := definition.Compilation()
+	compiledContract := definition.CompiledContract()
+	fuzzer.deployedLibraries = map[string]common.Address{"CoverageLibrary": common.HexToAddress("0x1234")}
 
 	fuzzer.linkKnownContractBytecodes()
 
 	require.Empty(t, compiledContract.LibraryPlaceholders)
-	_, err := compilationTypes.ValidateImmutableReferences(
+	require.Equal(t, template, original.SourcePathToArtifact["Child.sol"].Contracts["Child"])
+	_, err = compilationTypes.ValidateImmutableReferences(
 		compiledContract.RuntimeBytecode,
 		compiledContract.RuntimeBytecodeImmutableReferences,
 	)
 	require.NoError(t, err)
 	artifactContract := compilation.SourcePathToArtifact["Child.sol"].Contracts["Child"]
 	require.Equal(t, *compiledContract, artifactContract)
+
+	// A new campaign must begin with unlinked bytecode. Even a constructor
+	// running before the library is deployed can inspect the definitions.
+	base, err := fuzzer.createTestChain()
+	require.NoError(t, err)
+	t.Cleanup(base.Close)
+	require.Equal(t, rawRuntime, compiledContract.InitBytecode)
+	require.Equal(t, rawRuntime, compiledContract.RuntimeBytecode)
+	require.Equal(t, "CoverageLibrary", compiledContract.LibraryPlaceholders[placeholder])
+	require.Equal(t, *compiledContract, compilation.SourcePathToArtifact["Child.sol"].Contracts["Child"])
+
+	addr := common.HexToAddress("0x5678")
+	fuzzer.deployedLibraries = map[string]common.Address{"CoverageLibrary": addr}
+	fuzzer.linkKnownContractBytecodes()
+	require.Equal(t, addr.Bytes(), compiledContract.RuntimeBytecode[1:21])
+	require.Equal(t, *compiledContract, compilation.SourcePathToArtifact["Child.sol"].Contracts["Child"])
 }
 
 func TestFoundryMetadataFreeImmutableCoverageThroughPublicFuzzerPath(t *testing.T) {
