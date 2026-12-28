@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/crytic/medusa/fuzzing/corpus"
 	"github.com/crytic/medusa/fuzzing/coverage"
 	"github.com/crytic/medusa/fuzzing/report"
 )
@@ -59,15 +60,23 @@ func (f *Fuzzer) analyzeSourceCoverage() (*coverage.SourceAnalysis, error) {
 // buildReport captures the campaign and its tests before calling any user-supplied test methods.
 // Keep compilations stable during source analysis if a new run starts on the same fuzzer.
 func (f *Fuzzer) buildReport(includeCoverage bool) (*report.Campaign, error) {
-	f.campaignLock.RLock()
-	campaign, metrics, campaignCorpus := f.campaign, f.metrics, f.corpus
-	tests := f.TestCases()
-	var analysis *coverage.SourceAnalysis
-	var err error
-	if includeCoverage {
-		analysis, err = f.analyzeSourceCoverage()
-	}
-	f.campaignLock.RUnlock()
+	var (
+		campaign       campaignState
+		metrics        *FuzzerMetrics
+		campaignCorpus *corpus.Corpus
+		tests          []TestCase
+		analysis       *coverage.SourceAnalysis
+		err            error
+	)
+	func() {
+		f.campaignLock.RLock()
+		defer f.campaignLock.RUnlock()
+		campaign, metrics, campaignCorpus = f.campaign, f.metrics, f.corpus
+		tests = f.TestCases()
+		if includeCoverage {
+			analysis, err = f.analyzeSourceCoverage()
+		}
+	}()
 	if err != nil {
 		return nil, err
 	}

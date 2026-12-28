@@ -1042,7 +1042,15 @@ func (f *Fuzzer) StartWithContext(parent context.Context) (err error) {
 	}
 	defer f.campaignRun.Unlock()
 	f.beginCampaign()
-	defer func() { f.endCampaign(err) }()
+	defer func() {
+		// A panicking hook never returns an error to Start. Record an abnormal exit
+		// without publishing a successful result or swallowing the original panic.
+		if recovered := recover(); recovered != nil {
+			f.endCampaign(errors.New("fuzzing campaign panicked"))
+			panic(recovered)
+		}
+		f.endCampaign(err)
+	}()
 
 	// While we're fuzzing, we'll want to have an initialized random provider.
 	f.randomProvider = rand.New(rand.NewSource(time.Now().UnixNano()))

@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crytic/medusa/chain"
 	"github.com/crytic/medusa/compilation/types"
 	"github.com/crytic/medusa/fuzzing/calls"
 	"github.com/crytic/medusa/fuzzing/config"
 	"github.com/crytic/medusa/fuzzing/corpus"
+	"github.com/crytic/medusa/fuzzing/executiontracer"
 	"github.com/crytic/medusa/fuzzing/report"
 	"github.com/crytic/medusa/logging"
 	"github.com/stretchr/testify/require"
@@ -189,4 +191,20 @@ func TestCampaignReportWithoutAST(t *testing.T) {
 	require.Len(t, r.Coverage.Files, 1)
 	require.Equal(t, "example.sol", r.Coverage.Files[0].Path)
 	require.Empty(t, r.Coverage.Files[0].Functions)
+}
+
+func TestCampaignReportPanickingHook(t *testing.T) {
+	cfg, err := config.GetDefaultProjectConfig("")
+	require.NoError(t, err)
+	f, err := NewFuzzer(*cfg)
+	require.NoError(t, err)
+	f.Hooks.ChainSetupFunc = func(_ *Fuzzer, c *chain.TestChain) (*executiontracer.ExecutionTrace, error) {
+		defer c.Close()
+		panic("setup interrupted")
+	}
+	require.PanicsWithValue(t, "setup interrupted", func() { _ = f.Start() })
+	r, err := f.Report()
+	require.NoError(t, err)
+	require.Equal(t, report.OutcomeError, r.Outcome)
+	require.Contains(t, r.Error, "panicked")
 }
