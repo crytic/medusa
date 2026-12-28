@@ -172,6 +172,9 @@ func (t *OptimizationTestCaseProvider) onFuzzerStarting(event FuzzerStartingEven
 func (t *OptimizationTestCaseProvider) onFuzzerStopping(event FuzzerStoppingEvent) error {
 	// Clear our optimization test methods
 	t.workerStates = nil
+	for _, testCase := range t.testCases {
+		testCase.finalize()
+	}
 	return nil
 }
 

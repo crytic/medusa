@@ -39,14 +39,6 @@ func (t *OptimizationTestCase) Name() string {
 func (t *OptimizationTestCase) LogMessage() *logging.LogBuffer {
 	buffer := logging.NewLogBuffer()
 	t.lock.Lock()
-	if t.status != TestCaseStatusNotStarted {
-		minInt, _ := new(big.Int).SetString(MIN_INT, 16)
-		if t.value.Cmp(minInt) == 0 {
-			t.status = TestCaseStatusFailed
-		} else {
-			t.status = TestCaseStatusPassed
-		}
-	}
 	status, callSequence, trace, value := t.status, t.callSequence, t.trace, t.value
 	t.lock.Unlock()
 
@@ -148,4 +140,19 @@ func (t *OptimizationTestCase) takeShrinkRequest() *ShrinkCallSequenceRequest {
 	request := t.shrinkCallSequenceRequest
 	t.shrinkCallSequenceRequest = nil
 	return request
+}
+
+// finalize settles the status of a test case that was running when the campaign ended: it failed if no value greater
+// than the minimum int256 was ever found, and passed otherwise.
+func (t *OptimizationTestCase) finalize() {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	if t.status != TestCaseStatusRunning {
+		return
+	}
+	if t.callSequence == nil {
+		t.status = TestCaseStatusFailed
+	} else {
+		t.status = TestCaseStatusPassed
+	}
 }
