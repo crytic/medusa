@@ -2,6 +2,7 @@ package fuzzing
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"math/rand"
 	"sync"
@@ -41,7 +42,8 @@ func TestFailureClaim(t *testing.T) {
 	require.False(t, alreadyFailed.claimFailure())
 }
 
-func TestFailureClaimDuringStop(t *testing.T) {
+func newFailureClaimReplayWorker(t *testing.T) *FuzzerWorker {
+	t.Helper()
 	seq := calls.CallSequence{{Call: calls.NewCallMessage(common.Address{1}, nil, 0, new(big.Int), 100000, big.NewInt(1), new(big.Int), new(big.Int), []byte{0})}}
 
 	cfg, err := config.GetDefaultProjectConfig("")
@@ -65,6 +67,12 @@ func TestFailureClaimDuringStop(t *testing.T) {
 	require.NoError(t, err)
 	worker.chain = base
 	worker.testingBaseBlockIndex = uint64(len(base.CommittedBlocks()))
+	return worker
+}
+
+func TestFailureClaimDuringStop(t *testing.T) {
+	worker := newFailureClaimReplayWorker(t)
+	f := worker.Fuzzer()
 	state := &testCaseState{status: TestCaseStatusRunning}
 	f.Hooks.CallSequenceTestFuncs = []CallSequenceTestFunc{func(*FuzzerWorker, calls.CallSequence) ([]ShrinkCallSequenceRequest, error) {
 		require.True(t, state.claimFailure())
@@ -75,4 +83,54 @@ func TestFailureClaimDuringStop(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, requests, 1)
 	require.Equal(t, "pending failure", requests[0].TestName)
+}
+
+func TestFailureClaimReplayHookError(t *testing.T) {
+	worker := newFailureClaimReplayWorker(t)
+	state := &testCaseState{status: TestCaseStatusRunning}
+	want := errors.New("test hook failed after another provider claimed the failure")
+	worker.Fuzzer().Hooks.CallSequenceTestFuncs = []CallSequenceTestFunc{
+		func(*FuzzerWorker, calls.CallSequence) ([]ShrinkCallSequenceRequest, error) {
+			require.True(t, state.claimFailure())
+			return []ShrinkCallSequenceRequest{{TestName: "pending failure"}}, nil
+		},
+		func(*FuzzerWorker, calls.CallSequence) ([]ShrinkCallSequenceRequest, error) {
+			return nil, want
+		},
+	}
+	requests, err := worker.testNextCallSequence()
+	require.ErrorIs(t, err, want)
+	require.Empty(t, requests)
+	require.True(t, state.failureFound())
+}
+
+func TestFailureClaimInterrupted(t *testing.T) {
+	state := &testCaseState{status: TestCaseStatusRunning}
+	require.True(t, state.claimFailure())
+	// Providers normally mark running tests as passed when the campaign stops.
+	require.False(t, state.transitionStatus(TestCaseStatusRunning, TestCaseStatusPassed))
+	require.Equal(t, TestCaseStatusRunning, state.Status())
+}
+
+func TestFailureClaimEmergencyStop(t *testing.T) {
+	runFuzzerTest(t, &fuzzerSolcFileTest{
+		filePath: "testdata/contracts/assertions/assert_immediate.sol",
+		configUpdates: func(cfg *config.ProjectConfig) {
+			cfg.Fuzzing.TargetContracts = []string{"TestContract"}
+			cfg.Fuzzing.Workers = 1
+			cfg.Fuzzing.TestLimit = 3
+			cfg.Slither.UseSlither = false
+		},
+		method: func(fc *fuzzerTestContext) {
+			f := fc.fuzzer
+			// The built-in assertion provider has already claimed this failure.
+			f.Hooks.CallSequenceTestFuncs = append(f.Hooks.CallSequenceTestFuncs,
+				func(*FuzzerWorker, calls.CallSequence) ([]ShrinkCallSequenceRequest, error) {
+					f.Terminate()
+					return nil, nil
+				})
+			require.ErrorContains(fc.t, f.Start(), "stopped while shrinking a failure")
+			require.Empty(fc.t, f.TestCasesWithStatus(TestCaseStatusPassed))
+		},
+	})
 }
