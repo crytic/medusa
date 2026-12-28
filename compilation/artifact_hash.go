@@ -2,6 +2,7 @@ package compilation
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -46,7 +47,7 @@ func ComputeArtifactHash(compilations []types.Compilation) string {
 				contracts = append(contracts, contractBytecode{
 					name:            name,
 					initBytecode:    contract.InitBytecode,
-					runtimeBytecode: contract.RuntimeBytecode,
+					runtimeBytecode: runtimeCacheRecord(contract),
 				})
 			}
 		}
@@ -174,4 +175,25 @@ func formatDuration(d time.Duration) string {
 		return "1 day"
 	}
 	return fmt.Sprintf("%d days", days)
+}
+
+// runtimeCacheRecord records the length of the code followed by its bytes and
+// the compiler layout. The layout is independent of the order of map iteration.
+func runtimeCacheRecord(contract types.CompiledContract) []byte {
+	code := contract.RuntimeBytecode
+	refs, err := types.NormalizeImmutableReferences(contract.RuntimeBytecodeImmutableReferences, len(code))
+	if err != nil {
+		// The resolver rejects malformed data. Keep the supplied layout in the
+		// cache key so invalid input cannot be treated as an empty set of ranges.
+		refs = contract.RuntimeBytecodeImmutableReferences
+	}
+	result := make([]byte, 0, 16+len(code)+16*len(refs))
+	result = binary.BigEndian.AppendUint64(result, uint64(len(code)))
+	result = append(result, code...)
+	result = binary.BigEndian.AppendUint64(result, uint64(len(refs)))
+	for _, ref := range refs {
+		result = binary.BigEndian.AppendUint64(result, ref.Start)
+		result = binary.BigEndian.AppendUint64(result, ref.Length)
+	}
+	return result
 }
