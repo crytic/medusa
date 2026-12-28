@@ -47,6 +47,12 @@ func (f *Fuzzer) Report() (*report.Campaign, error) {
 	return f.buildReport(true)
 }
 
+// ReportWithoutCoverage returns the same campaign snapshot as Report, omitting the cost of
+// analyzing source maps. A malformed call sequence can still cause an encoding error.
+func (f *Fuzzer) ReportWithoutCoverage() (*report.Campaign, error) {
+	return f.buildReport(false)
+}
+
 // analyzeSourceCoverage analyzes which source lines the campaign has covered so far.
 // Returns nil if coverage is disabled or the campaign has no corpus yet, or an error if the analysis fails.
 func (f *Fuzzer) analyzeSourceCoverage() (*coverage.SourceAnalysis, error) {
