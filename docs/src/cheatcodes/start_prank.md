@@ -2,8 +2,8 @@
 
 ## Description
 
-The `startPrank` cheatcode will set the `msg.sender` for all subsequent calls until `stopPrank` is called. This is in
-contrast to [`prank`](./prank.md) where `prank` only applies to the _next_ message call.
+The `startPrank` cheatcode sets `msg.sender` for subsequent external calls until you call `stopPrank`.
+Use [`prank`](./prank.md) to change the sender for a single call.
 
 ## Example
 
@@ -33,13 +33,14 @@ contract TestContract {
 
         // Prank and deploy important contracts
         cheats.startPrank(owner);
-        deployImportantContract();
-        deployAnotherImportantContract();
+        this.deployImportantContract();
+        this.deployAnotherImportantContract();
         cheats.stopPrank();
 
         assert(ic.owner() == owner);
         assert(aic.owner() == owner);
     }
+}
 ```
 
 ## Function Signature
