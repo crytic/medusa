@@ -1092,6 +1092,17 @@ func (f *Fuzzer) Start() error {
 
 	// Run the main worker loop
 	err = f.spawnWorkersLoop(baseTestChain)
+	if err == nil {
+		// All workers have exited. An emergency stop can interrupt a claimed
+		// failure before its trace is ready. Do not report a successful campaign.
+		for _, test := range f.TestCases() {
+			claimed, ok := test.(interface{ failureFound() bool })
+			if ok && claimed.failureFound() && test.Status() == TestCaseStatusRunning {
+				err = fmt.Errorf("fuzzing stopped while shrinking a failure for %s", test.Name())
+				break
+			}
+		}
+	}
 	if err != nil {
 		f.logger.Error("Encountered an error in the main fuzzing loop", err)
 	}
