@@ -132,6 +132,9 @@ func (f *Fuzzer) buildReport(includeCoverage bool) (*report.Campaign, error) {
 	if campaignCorpus != nil {
 		campaignReport.Metrics.CorpusSequences, _ = campaignCorpus.CallSequenceEntryCount()
 		campaignReport.Metrics.BranchesHit = campaignCorpus.CoverageMaps().BranchesHit()
+		if last := campaignCorpus.LastCoverageIncrease(); !last.IsZero() {
+			campaignReport.Metrics.LastNewCoverageAt = &last
+		}
 	}
 	return campaignReport, nil
 }

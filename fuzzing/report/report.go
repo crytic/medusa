@@ -115,6 +115,10 @@ type Metrics struct {
 
 	// BranchesHit is the number of distinct branches which were executed.
 	BranchesHit uint64 `json:"branchesHit"`
+
+	// LastNewCoverageAt records the last new execution marker since the campaign started.
+	// The field is omitted until an executed sequence increases coverage.
+	LastNewCoverageAt *time.Time `json:"lastNewCoverageAt,omitempty"`
 }
 
 // Test describes one test of a campaign.
