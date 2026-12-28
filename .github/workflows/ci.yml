@@ -168,7 +168,7 @@ jobs:
 
       - name: Prettier
         run: |
-          npm install -g prettier
+          npm install -g prettier@3.9.6
           prettier --check '**.json' '**/*.md' '**/*.yml' '!(pkg)'
 
       - name: Markdown link check
