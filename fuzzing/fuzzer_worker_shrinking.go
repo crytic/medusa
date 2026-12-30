@@ -313,8 +313,8 @@ func canShrinkTransaction(element *calls.CallSequenceElement) bool {
 	}
 
 	// Check if arguments can be shrunk (conservative check)
-	// If DataAbiValues exists, we assume arguments may be shrinkable
-	if element.Call.DataAbiValues != nil {
+	// If there are any arguments, we assume they may be shrinkable. Calls without arguments still have DataAbiValues.
+	if data := element.Call.DataAbiValues; data != nil && len(data.InputValues) > 0 {
 		return true
 	}
 
