@@ -323,19 +323,20 @@ func (fw *FuzzerWorker) bindCorpusElement(currentIndex int) error {
 // sequence is nil, a call message will be created in its place, targeting a state changing method of a contract
 // deployed in the Chain. Note that this function also replays the corpus call sequences before entering the main fuzzing loop.
 // Returns any requests for call sequence shrinking or an error if one occurs.
-func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, error) {
+func (fw *FuzzerWorker) testNextCallSequence() (_ []ShrinkCallSequenceRequest, err error) {
 	// We will make a copy of the worker's base value set so that we can rollback to it at the end of the call sequence
 	originalValueSet := fw.valueSet.Clone()
 
 	// After testing the sequence, we'll want to rollback changes to reset our testing state.
-	var err error
 	defer func() {
-		// Reset the value set back to the original. This is done in place, as the value generator and shrinking value
-		// mutator hold a reference to the same value set.
-		*fw.valueSet = *originalValueSet
 		if err == nil {
 			err = fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex)
 		}
+
+		// Reset the value set back to the original. This is done after reverting the chain, as reverting contract
+		// deployments removes their addresses from the value set. It is done in place, as the value generator and
+		// shrinking value mutator hold a reference to the same value set.
+		*fw.valueSet = *originalValueSet
 	}()
 
 	// Initialize a new sequence within our sequence generator.
@@ -419,9 +420,7 @@ func (fw *FuzzerWorker) testNextCallSequence() ([]ShrinkCallSequenceRequest, err
 		// If a corpus element fails to execute, log it (in debug mode) and exit the function early
 		if !isNewSequence {
 			fw.fuzzer.logger.Debug("[Worker ", fw.workerIndex, "] corpus element has been disabled due to an error:", err)
-
-			// Calls prior to the invalid one were executed, so revert them before testing the next sequence.
-			return nil, fw.chain.RevertToBlockIndex(fw.testingBaseBlockIndex)
+			return nil, nil
 		}
 		return nil, err
 	}
